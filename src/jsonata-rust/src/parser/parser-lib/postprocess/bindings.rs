@@ -2,35 +2,33 @@ use serde_json::{json, Value};
 
 use super::super::super::error::ParserError;
 use super::ast_core::process_ast;
-use super::common::{ensure_array_field, expr_position, is_type, last_path_step_mut};
+use super::common::{
+    ensure_array_field, expr_position, is_type, last_path_step_mut, object, take_field,
+};
 
-pub(super) fn process_bind(expr: Value) -> Result<Value, ParserError> {
-    let lhs = expr
-        .get("lhs")
-        .cloned()
+pub(super) fn process_bind(mut expr: Value) -> Result<Value, ParserError> {
+    let lhs = take_field(&mut expr, "lhs")
         .ok_or_else(|| ParserError::new("S0206", expr_position(&expr)))?;
-    let rhs = expr
-        .get("rhs")
-        .cloned()
+    let rhs = take_field(&mut expr, "rhs")
         .ok_or_else(|| ParserError::new("S0206", expr_position(&expr)))?;
 
-    Ok(json!({
-        "type": "bind",
-        "value": expr.get("value").cloned().unwrap_or(Value::Null),
-        "position": expr_position(&expr) as u64,
-        "lhs": process_ast(lhs)?,
-        "rhs": process_ast(rhs)?,
-    }))
+    let position = expr_position(&expr);
+    Ok(object([
+        ("type", Value::String("bind".to_owned())),
+        (
+            "value",
+            take_field(&mut expr, "value").unwrap_or(Value::Null),
+        ),
+        ("position", Value::from(position)),
+        ("lhs", process_ast(lhs)?),
+        ("rhs", process_ast(rhs)?),
+    ]))
 }
 
-pub(super) fn process_focus_bind(expr: Value) -> Result<Value, ParserError> {
-    let lhs = expr
-        .get("lhs")
-        .cloned()
+pub(super) fn process_focus_bind(mut expr: Value) -> Result<Value, ParserError> {
+    let lhs = take_field(&mut expr, "lhs")
         .ok_or_else(|| ParserError::new("S0206", expr_position(&expr)))?;
-    let rhs = expr
-        .get("rhs")
-        .cloned()
+    let rhs = take_field(&mut expr, "rhs")
         .ok_or_else(|| ParserError::new("S0206", expr_position(&expr)))?;
 
     let mut result = process_ast(lhs)?;
@@ -68,14 +66,10 @@ pub(super) fn process_focus_bind(expr: Value) -> Result<Value, ParserError> {
     Ok(result)
 }
 
-pub(super) fn process_index_bind(expr: Value) -> Result<Value, ParserError> {
-    let lhs = expr
-        .get("lhs")
-        .cloned()
+pub(super) fn process_index_bind(mut expr: Value) -> Result<Value, ParserError> {
+    let lhs = take_field(&mut expr, "lhs")
         .ok_or_else(|| ParserError::new("S0206", expr_position(&expr)))?;
-    let rhs = expr
-        .get("rhs")
-        .cloned()
+    let rhs = take_field(&mut expr, "rhs")
         .ok_or_else(|| ParserError::new("S0206", expr_position(&expr)))?;
     let index_value = rhs.get("value").cloned().unwrap_or(Value::Null);
     let position = expr_position(&expr);
@@ -111,14 +105,10 @@ pub(super) fn process_index_bind(expr: Value) -> Result<Value, ParserError> {
     Ok(result)
 }
 
-pub(super) fn process_apply(expr: Value) -> Result<Value, ParserError> {
-    let lhs = expr
-        .get("lhs")
-        .cloned()
+pub(super) fn process_apply(mut expr: Value) -> Result<Value, ParserError> {
+    let lhs = take_field(&mut expr, "lhs")
         .ok_or_else(|| ParserError::new("S0206", expr_position(&expr)))?;
-    let rhs = expr
-        .get("rhs")
-        .cloned()
+    let rhs = take_field(&mut expr, "rhs")
         .ok_or_else(|| ParserError::new("S0206", expr_position(&expr)))?;
 
     let lhs = process_ast(lhs)?;
@@ -132,31 +122,35 @@ pub(super) fn process_apply(expr: Value) -> Result<Value, ParserError> {
             .and_then(Value::as_bool)
             .unwrap_or(false);
 
-    Ok(json!({
-        "type": "apply",
-        "value": expr.get("value").cloned().unwrap_or(Value::Null),
-        "position": expr_position(&expr) as u64,
-        "lhs": lhs,
-        "rhs": rhs,
-        "keepArray": keep_array,
-    }))
+    let position = expr_position(&expr);
+    Ok(object([
+        ("type", Value::String("apply".to_owned())),
+        (
+            "value",
+            take_field(&mut expr, "value").unwrap_or(Value::Null),
+        ),
+        ("position", Value::from(position)),
+        ("lhs", lhs),
+        ("rhs", rhs),
+        ("keepArray", Value::Bool(keep_array)),
+    ]))
 }
 
-pub(super) fn process_binary_default(expr: Value) -> Result<Value, ParserError> {
-    let lhs = expr
-        .get("lhs")
-        .cloned()
+pub(super) fn process_binary_default(mut expr: Value) -> Result<Value, ParserError> {
+    let lhs = take_field(&mut expr, "lhs")
         .ok_or_else(|| ParserError::new("S0206", expr_position(&expr)))?;
-    let rhs = expr
-        .get("rhs")
-        .cloned()
+    let rhs = take_field(&mut expr, "rhs")
         .ok_or_else(|| ParserError::new("S0206", expr_position(&expr)))?;
 
-    Ok(json!({
-        "type": expr.get("type").cloned().unwrap_or(Value::Null),
-        "value": expr.get("value").cloned().unwrap_or(Value::Null),
-        "position": expr_position(&expr) as u64,
-        "lhs": process_ast(lhs)?,
-        "rhs": process_ast(rhs)?,
-    }))
+    let position = expr_position(&expr);
+    Ok(object([
+        ("type", take_field(&mut expr, "type").unwrap_or(Value::Null)),
+        (
+            "value",
+            take_field(&mut expr, "value").unwrap_or(Value::Null),
+        ),
+        ("position", Value::from(position)),
+        ("lhs", process_ast(lhs)?),
+        ("rhs", process_ast(rhs)?),
+    ]))
 }

@@ -20,7 +20,9 @@
 use std::any::Any;
 use std::sync::Arc;
 
-use async_jsonata_rust::types::{FunctionContext, JsonCallable, JsonError, JsonFunction, JsonValue};
+use async_jsonata_rust::types::{
+    FunctionContext, JsonCallable, JsonError, JsonFunction, JsonValue,
+};
 use async_jsonata_rust::{Error, Evaluator, FunctionRegistry};
 use futures::future::BoxFuture;
 use serde_json::json;

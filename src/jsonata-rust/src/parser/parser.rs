@@ -149,16 +149,19 @@ impl<'a> Parser<'a> {
             }
             let token = current.clone();
             self.advance(false)?;
-            left = match self.led(token, left.clone()) {
+            // Only recovery needs the original lhs after a failed continuation.
+            // Normal parsing transfers ownership instead of copying the entire
+            // accumulated tree at every operator.
+            let recovery_left = self.recover.then(|| left.clone());
+            left = match self.led(token, left) {
                 Ok(node) => node,
                 Err(err) => {
-                    if self.recover {
-                        let mut node = self.error_node_inline(err, false, false);
-                        node.set_node("lhs", left);
-                        node
-                    } else {
+                    let Some(previous) = recovery_left else {
                         return Err(err);
-                    }
+                    };
+                    let mut node = self.error_node_inline(err, false, false);
+                    node.set_node("lhs", previous);
+                    node
                 }
             };
         }

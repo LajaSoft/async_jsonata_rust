@@ -9,7 +9,7 @@ use regex::Regex;
 
 use crate::types::{JsonError, JsonValue};
 
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 struct Param {
     regex: String,
     /// Base type symbol for this parameter (`s`, `n`, `a`, `f`, ...). `(` for a
@@ -26,8 +26,8 @@ struct Param {
     context_regex: Option<Regex>,
 }
 
-#[derive(Clone)]
-pub(super) struct Signature {
+#[derive(Clone, Debug)]
+pub(crate) struct Signature {
     params: Vec<Param>,
     regex: Regex,
 }
@@ -67,7 +67,7 @@ fn find_closing_bracket(chars: &[char], start: usize, open: char, close: char) -
 impl Signature {
     /// Compiles a signature string such as `<s-s:s>`. Returns `None` when the
     /// string is not a usable signature.
-    pub(super) fn parse(signature: &str) -> Option<Signature> {
+    pub(crate) fn parse(signature: &str) -> Option<Signature> {
         let chars: Vec<char> = signature.chars().collect();
         if chars.is_empty() {
             return None;
@@ -215,10 +215,7 @@ impl Signature {
         let mut validated: Vec<JsonValue> = Vec::new();
         let mut arg_index = 0usize;
         for (index, param) in self.params.iter().enumerate() {
-            let matched = captures
-                .get(index + 1)
-                .map(|m| m.as_str())
-                .unwrap_or("");
+            let matched = captures.get(index + 1).map(|m| m.as_str()).unwrap_or("");
             if matched.is_empty() {
                 if param.context {
                     let context_type = get_symbol(context).to_string();

@@ -29,15 +29,14 @@ pub(super) fn register(registry: &mut HashMap<String, JsonFunction>) {
             let Some(num) = as_number(&value) else {
                 return Ok(JsonValue::Undefined);
             };
-            let picture = match as_string(&arg(args, 1)) {
-                Some(p) => p.to_string(),
-                None => {
-                    return Err(JsonError::new(
+            let picture =
+                match as_string(&arg(args, 1)) {
+                    Some(p) => p.to_string(),
+                    None => return Err(JsonError::new(
                         "T0410",
                         "Argument 2 of function formatInteger does not match function signature",
-                    ))
-                }
-            };
+                    )),
+                };
             Ok(JsonValue::String(datetime::format_integer(num, &picture)?))
         }))),
     );

@@ -86,15 +86,16 @@
 pub mod api;
 pub mod error;
 mod evaluator;
+mod execution;
 pub mod functions;
 pub mod parser;
 pub mod registry;
 pub mod types;
 
 pub use api::{
-    Evaluator, EvaluatorOptions, Expression, FunctionRegistry, Parser,
-    DEFAULT_MAX_NON_TAIL_DEPTH, DEFAULT_MAX_TAIL_CALL_STEPS, DEFAULT_STACK_GROW_SIZE,
-    DEFAULT_STACK_RED_ZONE, DEFAULT_SYNC_STACK_SIZE,
+    Evaluator, EvaluatorOptions, Expression, FunctionRegistry, Parser, DEFAULT_MAX_NON_TAIL_DEPTH,
+    DEFAULT_MAX_TAIL_CALL_STEPS, DEFAULT_STACK_GROW_SIZE, DEFAULT_STACK_RED_ZONE,
+    DEFAULT_SYNC_STACK_SIZE,
 };
 pub use error::Error;
 

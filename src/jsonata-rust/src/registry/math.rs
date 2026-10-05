@@ -6,12 +6,12 @@ use time::OffsetDateTime;
 use crate::functions::math;
 use crate::types::{JsonFunction, JsonValue};
 
+use super::arg;
 use super::callable::BuiltinCallable;
 use super::common::{
     clone_json_value, format_now_custom, format_now_iso_utc, json_value_to_number,
     number_to_json_value,
 };
-use super::arg;
 
 pub(super) fn register(registry: &mut HashMap<String, JsonFunction>) {
     registry.insert(

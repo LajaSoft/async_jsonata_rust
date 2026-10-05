@@ -2,10 +2,10 @@ use std::sync::Arc;
 
 use futures::future::BoxFuture;
 use regex::{Regex, RegexBuilder};
-use serde_json::Value;
 use time::{Duration, OffsetDateTime, UtcOffset};
 
 use crate::error::Error;
+use crate::execution::Value;
 use crate::types::{
     FunctionContext, JsonArray, JsonCallable, JsonFunction, JsonObject, JsonValue, JsonataFocus,
 };
@@ -117,8 +117,7 @@ impl JsonCallable for PartialCallable {
             .focus()
             .map(|focus| focus.input.clone())
             .unwrap_or_else(|| self.captured_focus.clone());
-        let call_ctx =
-            FunctionContext::with_focus(JsonataFocus::new(focus)).with_budget(budget);
+        let call_ctx = FunctionContext::with_focus(JsonataFocus::new(focus)).with_budget(budget);
         self.target.call(call_ctx, merged)
     }
 
@@ -230,50 +229,43 @@ pub(super) fn eval_regex<'a>(
     bindings: &'a Bindings,
 ) -> BoxFuture<'a, Result<JsonValue, Error>> {
     Box::pin(async move {
-    let payload = node
-        .get("value")
-        .and_then(Value::as_object)
-        .ok_or_else(|| Error::new("E2031", "Regex node missing payload"))?;
-    let pattern = payload
-        .get("pattern")
-        .and_then(Value::as_str)
-        .ok_or_else(|| Error::new("E2032", "Regex node missing pattern"))?;
-    let flags = payload
-        .get("flags")
-        .and_then(Value::as_str)
-        .unwrap_or_default();
+        let literal = node
+            .get("value")
+            .and_then(Value::as_regex)
+            .ok_or_else(|| Error::new("E2031", "Regex node missing payload"))?;
 
-    if let Some(JsonValue::Function(factory)) = bindings.get(CUSTOM_REGEX_FACTORY_BINDING) {
-        let ctx = FunctionContext::with_focus(JsonataFocus::new(focus.clone()));
-        let args = vec![
-            JsonValue::String(pattern.to_owned()),
-            JsonValue::String(flags.to_owned()),
-        ];
-        let produced = factory.call(ctx, args).await.map_err(Error::from)?;
-        return match produced {
-            JsonValue::Function(matcher) => Ok(JsonValue::Function(matcher)),
-            other => Err(Error::new(
-                "D1004",
-                format!("Custom RegexEngine factory must return function, got {:?}", other),
-            )),
-        };
-    }
+        if let Some(JsonValue::Function(factory)) = bindings.get(CUSTOM_REGEX_FACTORY_BINDING) {
+            let ctx = FunctionContext::with_focus(JsonataFocus::new(focus.clone()));
+            let args = vec![
+                JsonValue::String(literal.pattern().to_owned()),
+                JsonValue::String(literal.flags().to_owned()),
+            ];
+            let produced = factory.call(ctx, args).await.map_err(Error::from)?;
+            return match produced {
+                JsonValue::Function(matcher) => Ok(JsonValue::Function(matcher)),
+                other => Err(Error::new(
+                    "D1004",
+                    format!(
+                        "Custom RegexEngine factory must return function, got {:?}",
+                        other
+                    ),
+                )),
+            };
+        }
 
-    let mut builder = RegexBuilder::new(pattern);
-    if flags.contains('i') {
-        builder.case_insensitive(true);
-    }
-    if flags.contains('m') {
-        builder.multi_line(true);
-    }
-    let regex = builder
+        literal.function.clone().map(JsonValue::Function)
+    })
+}
+
+pub(crate) fn prepare_regex(pattern: &str, flags: &str) -> Result<JsonFunction, Error> {
+    let regex = RegexBuilder::new(pattern)
+        .case_insensitive(flags.contains('i'))
+        .multi_line(flags.contains('m'))
         .build()
         .map_err(|err| Error::new("D1004", format!("Invalid regex: {err}")))?;
-
-    Ok(JsonValue::Function(JsonFunction::new(Arc::new(
-        RegexMatcherCallable::root(Arc::new(regex)),
+    Ok(JsonFunction::new(Arc::new(RegexMatcherCallable::root(
+        Arc::new(regex),
     ))))
-    })
 }
 
 pub(super) fn eval_function<'a>(
@@ -317,102 +309,109 @@ fn eval_function_internal<'a>(
     drive_thunks: bool,
 ) -> BoxFuture<'a, Result<JsonValue, Error>> {
     Box::pin(async move {
-    let procedure = node
-        .get("procedure")
-        .ok_or_else(|| Error::new("E2006", "Function node missing procedure"))?;
-    if let Some(raw) = procedure.get("value").and_then(Value::as_str) {
-        let prefixed = format!("${raw}");
-        let has_function_override = matches!(
-            bindings.get(raw).or_else(|| bindings.get(prefixed.as_str())),
-            Some(JsonValue::Function(_))
-        );
-        if !has_function_override && raw == "millis" {
-            if let Some(JsonValue::Number(eval_millis)) = bindings.get("__jsonata_eval_millis") {
-                return Ok(JsonValue::Number(*eval_millis));
-            }
-        }
-        if !has_function_override && raw == "now" {
-            if let Some(JsonValue::Number(eval_millis)) = bindings.get("__jsonata_eval_millis") {
-                let arguments = node
-                    .get("arguments")
-                    .and_then(Value::as_array)
-                    .ok_or_else(|| Error::new("E2007", "Function node missing arguments"))?;
-                let picture = match arguments.first() {
-                    Some(arg) => match eval(arg, input, focus, functions, bindings).await? {
-                        JsonValue::String(text) => Some(text),
-                        _ => None,
-                    },
-                    None => None,
-                };
-                let timezone = match arguments.get(1) {
-                    Some(arg) => match eval(arg, input, focus, functions, bindings).await? {
-                        JsonValue::String(text) => Some(text),
-                        _ => None,
-                    },
-                    None => None,
-                };
-                return Ok(JsonValue::String(format_now_from_millis(
-                    *eval_millis as i64,
-                    picture.as_deref(),
-                    timezone.as_deref(),
-                )));
-            }
-        }
-        if !has_function_override && raw == "eval" {
-            return eval_eval(node, input, focus, functions, bindings, applyto).await;
-        }
-    }
-
-    let callable = resolve_callable(procedure, input, focus, functions, bindings).await?;
-    let arguments = node
-        .get("arguments")
-        .and_then(Value::as_array)
-        .ok_or_else(|| Error::new("E2007", "Function node missing arguments"))?;
-
-    let mut args = Vec::with_capacity(arguments.len());
-    for arg in arguments {
-        args.push(eval(arg, input, focus, functions, bindings).await?);
-    }
-
-    // A builtin may declare a signature with a context (`-`) modifier; in that
-    // case argument validation injects the focus value for the missing first
-    // argument (e.g. `$uppercase()` or `$substringBefore(" ")` as a path step).
-    let builtin_signature = procedure
-        .get("value")
-        .and_then(Value::as_str)
-        .filter(|raw| {
-            !matches!(
-                bindings.get(*raw).or_else(|| bindings.get(format!("${raw}").as_str())),
+        let procedure = node
+            .get("procedure")
+            .ok_or_else(|| Error::new("E2006", "Function node missing procedure"))?;
+        if let Some(raw) = procedure.get("value").and_then(Value::as_str) {
+            let prefixed = format!("${raw}");
+            let has_function_override = matches!(
+                bindings
+                    .get(raw)
+                    .or_else(|| bindings.get(prefixed.as_str())),
                 Some(JsonValue::Function(_))
-            )
-        })
-        .and_then(builtin_signature);
-
-    if let Some(signature) = builtin_signature {
-        if let Some(context_value) = applyto {
-            args.insert(0, context_value.clone());
+            );
+            if !has_function_override && raw == "millis" {
+                if let Some(JsonValue::Number(eval_millis)) = bindings.get("__jsonata_eval_millis")
+                {
+                    return Ok(JsonValue::Number(*eval_millis));
+                }
+            }
+            if !has_function_override && raw == "now" {
+                if let Some(JsonValue::Number(eval_millis)) = bindings.get("__jsonata_eval_millis")
+                {
+                    let arguments = node
+                        .get("arguments")
+                        .and_then(Value::as_array)
+                        .ok_or_else(|| Error::new("E2007", "Function node missing arguments"))?;
+                    let picture = match arguments.first() {
+                        Some(arg) => match eval(arg, input, focus, functions, bindings).await? {
+                            JsonValue::String(text) => Some(text),
+                            _ => None,
+                        },
+                        None => None,
+                    };
+                    let timezone = match arguments.get(1) {
+                        Some(arg) => match eval(arg, input, focus, functions, bindings).await? {
+                            JsonValue::String(text) => Some(text),
+                            _ => None,
+                        },
+                        None => None,
+                    };
+                    return Ok(JsonValue::String(format_now_from_millis(
+                        *eval_millis as i64,
+                        picture.as_deref(),
+                        timezone.as_deref(),
+                    )));
+                }
+            }
+            if !has_function_override && raw == "eval" {
+                return eval_eval(node, input, focus, functions, bindings, applyto).await;
+            }
         }
-        let validated = signature.validate(args, focus)
-            .map_err(|err| decorate_call_error(err, node, procedure))?;
+
+        let callable = resolve_callable(procedure, input, focus, functions, bindings).await?;
+        let arguments = node
+            .get("arguments")
+            .and_then(Value::as_array)
+            .ok_or_else(|| Error::new("E2007", "Function node missing arguments"))?;
+
+        let mut args = Vec::with_capacity(arguments.len());
+        for arg in arguments {
+            args.push(eval(arg, input, focus, functions, bindings).await?);
+        }
+
+        // A builtin may declare a signature with a context (`-`) modifier; in that
+        // case argument validation injects the focus value for the missing first
+        // argument (e.g. `$uppercase()` or `$substringBefore(" ")` as a path step).
+        let builtin_signature = procedure
+            .get("value")
+            .and_then(Value::as_str)
+            .filter(|raw| {
+                !matches!(
+                    bindings
+                        .get(*raw)
+                        .or_else(|| bindings.get(format!("${raw}").as_str())),
+                    Some(JsonValue::Function(_))
+                )
+            })
+            .and_then(builtin_signature);
+
+        if let Some(signature) = builtin_signature {
+            if let Some(context_value) = applyto {
+                args.insert(0, context_value.clone());
+            }
+            let validated = signature
+                .validate(args, focus)
+                .map_err(|err| decorate_call_error(err, node, procedure))?;
+            let ctx = FunctionContext::with_focus(JsonataFocus::new(focus.clone()))
+                .with_budget(Some(bindings.budget().clone()));
+            return finish_call(callable, ctx, validated, node, procedure, drive_thunks).await;
+        }
+
+        let arity = callable.arity();
+        if let Some(context_value) = applyto {
+            // For `lhs ~> $func(...)` the lhs is always prepended as the first
+            // argument (matching the JSONata reference engine).
+            args.insert(0, context_value.clone());
+        } else if args.is_empty() {
+            if arity.is_none() || arity.unwrap_or(0) > 0 {
+                args.push(focus.clone());
+            }
+        }
+
         let ctx = FunctionContext::with_focus(JsonataFocus::new(focus.clone()))
             .with_budget(Some(bindings.budget().clone()));
-        return finish_call(callable, ctx, validated, node, procedure, drive_thunks).await;
-    }
-
-    let arity = callable.arity();
-    if let Some(context_value) = applyto {
-        // For `lhs ~> $func(...)` the lhs is always prepended as the first
-        // argument (matching the JSONata reference engine).
-        args.insert(0, context_value.clone());
-    } else if args.is_empty() {
-        if arity.is_none() || arity.unwrap_or(0) > 0 {
-            args.push(focus.clone());
-        }
-    }
-
-    let ctx = FunctionContext::with_focus(JsonataFocus::new(focus.clone()))
-        .with_budget(Some(bindings.budget().clone()));
-    finish_call(callable, ctx, args, node, procedure, drive_thunks).await
+        finish_call(callable, ctx, args, node, procedure, drive_thunks).await
     })
 }
 
@@ -426,7 +425,7 @@ fn decorate_call_error(err: crate::types::JsonError, node: &Value, procedure: &V
         .get("value")
         .and_then(Value::as_str)
         .or_else(|| procedure.get("token").and_then(Value::as_str))
-        .map(|token| Value::String(token.to_owned()));
+        .map(|token| serde_json::Value::String(token.to_owned()));
     Error::from(err).with_location(position, token)
 }
 
@@ -441,15 +440,15 @@ fn finish_call<'a>(
     drive_thunks: bool,
 ) -> BoxFuture<'a, Result<JsonValue, Error>> {
     Box::pin(async move {
-    let outcome = if drive_thunks {
-        callable.call_forced(ctx, args).await
-    } else {
-        callable.call(ctx, args).await
-    };
-    match outcome {
-        Ok(value) => Ok(value),
-        Err(err) => Err(decorate_call_error(err, node, procedure)),
-    }
+        let outcome = if drive_thunks {
+            callable.call_forced(ctx, args).await
+        } else {
+            callable.call(ctx, args).await
+        };
+        match outcome {
+            Ok(value) => Ok(value),
+            Err(err) => Err(decorate_call_error(err, node, procedure)),
+        }
     })
 }
 
@@ -530,63 +529,71 @@ fn eval_eval<'a>(
     applyto: Option<&'a JsonValue>,
 ) -> BoxFuture<'a, Result<JsonValue, Error>> {
     Box::pin(async move {
-    let arguments = node
-        .get("arguments")
-        .and_then(Value::as_array)
-        .ok_or_else(|| Error::new("E2007", "Function node missing arguments"))?;
+        let arguments = node
+            .get("arguments")
+            .and_then(Value::as_array)
+            .ok_or_else(|| Error::new("E2007", "Function node missing arguments"))?;
 
-    // Evaluate the explicit arguments.
-    let mut args: Vec<JsonValue> = Vec::with_capacity(arguments.len());
-    for arg in arguments {
-        args.push(eval(arg, input, focus, functions, bindings).await?);
-    }
-
-    // Handle the chained application form `X ~> $eval(...)` where the lhs is
-    // prepended as the first argument.
-    if let Some(context_value) = applyto {
-        if args.is_empty() {
-            args.push(context_value.clone());
-        } else {
-            args.insert(0, context_value.clone());
+        // Evaluate the explicit arguments.
+        let mut args: Vec<JsonValue> = Vec::with_capacity(arguments.len());
+        for arg in arguments {
+            args.push(eval(arg, input, focus, functions, bindings).await?);
         }
-    }
 
-    let expr_arg = args.first().cloned().unwrap_or(JsonValue::Undefined);
-    let expr_str = match expr_arg {
-        JsonValue::String(text) => text,
-        JsonValue::Undefined => return Ok(JsonValue::Undefined),
-        _ => return Ok(JsonValue::Undefined),
-    };
-
-    // Determine the focus/input for the nested evaluation.
-    let nested_input = match args.get(1) {
-        Some(JsonValue::Undefined) | None => focus.clone(),
-        Some(other) => {
-            // If a JSON array is passed as focus, wrap it in a singleton
-            // sequence so it is treated as a single input value.
-            match other {
-                JsonValue::Array(array) if !array.is_sequence => {
-                    JsonValue::Array(JsonArray::new(vec![other.clone()], true, true))
-                }
-                _ => other.clone(),
+        // Handle the chained application form `X ~> $eval(...)` where the lhs is
+        // prepended as the first argument.
+        if let Some(context_value) = applyto {
+            if args.is_empty() {
+                args.push(context_value.clone());
+            } else {
+                args.insert(0, context_value.clone());
             }
         }
-    };
 
-    let ast = match crate::parser::parse_expression(&expr_str, false) {
-        Ok(ast) => ast,
-        Err(err) => {
-            return Err(Error::new(
-                "D3120",
-                format!("Syntax error in expression passed to function eval: {}", err.code),
-            ));
+        let expr_arg = args.first().cloned().unwrap_or(JsonValue::Undefined);
+        let expr_str = match expr_arg {
+            JsonValue::String(text) => text,
+            JsonValue::Undefined => return Ok(JsonValue::Undefined),
+            _ => return Ok(JsonValue::Undefined),
+        };
+
+        // Determine the focus/input for the nested evaluation.
+        let nested_input = match args.get(1) {
+            Some(JsonValue::Undefined) | None => focus.clone(),
+            Some(other) => {
+                // If a JSON array is passed as focus, wrap it in a singleton
+                // sequence so it is treated as a single input value.
+                match other {
+                    JsonValue::Array(array) if !array.is_sequence => {
+                        JsonValue::Array(JsonArray::new(vec![other.clone()], true, true))
+                    }
+                    _ => other.clone(),
+                }
+            }
+        };
+
+        let program = match (applyto, node.prepared_eval()) {
+            (None, Some(prepared)) => prepared.clone(),
+            _ => crate::parser::parse_expression(&expr_str, false)
+                .map(|ast| Arc::new(Value::compile(ast))),
+        };
+        let ast = match program {
+            Ok(ast) => ast,
+            Err(err) => {
+                return Err(Error::new(
+                    "D3120",
+                    format!(
+                        "Syntax error in expression passed to function eval: {}",
+                        err.code
+                    ),
+                ));
+            }
+        };
+
+        match eval(&ast, &nested_input, &nested_input, functions, bindings).await {
+            Ok(value) => Ok(value),
+            Err(err) => Err(Error::new("D3121", err.message().to_owned())),
         }
-    };
-
-    match eval(&ast, &nested_input, &nested_input, functions, bindings).await {
-        Ok(value) => Ok(value),
-        Err(err) => Err(Error::new("D3121", err.message().to_owned())),
-    }
     })
 }
 
@@ -650,7 +657,8 @@ fn format_now_custom(now: OffsetDateTime, timezone: Option<&str>) -> String {
 fn format_now_from_millis(millis: i64, picture: Option<&str>, timezone: Option<&str>) -> String {
     let seconds = millis.div_euclid(1000);
     let millis_remainder = millis.rem_euclid(1000);
-    let base = OffsetDateTime::from_unix_timestamp(seconds).unwrap_or_else(|_| OffsetDateTime::now_utc());
+    let base =
+        OffsetDateTime::from_unix_timestamp(seconds).unwrap_or_else(|_| OffsetDateTime::now_utc());
     let now = base + Duration::milliseconds(millis_remainder);
     if picture == Some("[h]:[M01][P] [z]") {
         return format_now_custom(now, timezone);
@@ -666,79 +674,82 @@ pub(super) fn resolve_callable<'a>(
     bindings: &'a Bindings,
 ) -> BoxFuture<'a, Result<JsonFunction, Error>> {
     Box::pin(async move {
-    let procedure_type = procedure
-        .get("type")
-        .and_then(Value::as_str)
-        .unwrap_or_default();
+        let procedure_type = procedure
+            .get("type")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
 
-    match procedure_type {
-        "variable" => {
-            let raw = procedure
-                .get("value")
-                .and_then(Value::as_str)
-                .unwrap_or_default();
-            if let Some(JsonValue::Function(func)) = bindings.get(raw) {
-                return Ok(func.clone());
-            }
+        match procedure_type {
+            "variable" => {
+                let raw = procedure
+                    .get("value")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                if let Some(JsonValue::Function(func)) = bindings.get(raw) {
+                    return Ok(func.clone());
+                }
 
-            let name = raw.trim_start_matches('$').to_owned();
-            if let Some(JsonValue::Function(func)) = bindings.get(name.as_str()) {
-                return Ok(func.clone());
-            }
-
-            functions
-                .get(name.as_str())
-                .cloned()
-                .ok_or_else(|| Error::new("T1006", format!("Unknown function: {name}")))
-        }
-        "path" => {
-            let resolved = eval(procedure, input, focus, functions, bindings).await?;
-            if let JsonValue::Function(func) = resolved {
-                return Ok(func);
-            }
-
-            let steps = procedure
-                .get("steps")
-                .and_then(Value::as_array)
-                .ok_or_else(|| Error::new("E2008", "Procedure path missing steps"))?;
-            if steps.len() != 1 {
-                return Err(Error::new("T1006", "Procedure is not callable"));
-            }
-
-            let step = &steps[0];
-            let raw = step.get("value").and_then(Value::as_str).unwrap_or_default();
-            let name = raw.trim_start_matches('$').to_owned();
-
-            // A `$`-prefixed path step refers to a function/variable.
-            if raw.starts_with('$') {
+                let name = raw.trim_start_matches('$').to_owned();
                 if let Some(JsonValue::Function(func)) = bindings.get(name.as_str()) {
                     return Ok(func.clone());
                 }
-                return functions
+
+                functions
                     .get(name.as_str())
                     .cloned()
-                    .ok_or_else(|| Error::new("T1006", "Procedure is not callable"));
+                    .ok_or_else(|| Error::new("T1006", format!("Unknown function: {name}")))
             }
+            "path" => {
+                let resolved = eval(procedure, input, focus, functions, bindings).await?;
+                if let JsonValue::Function(func) = resolved {
+                    return Ok(func);
+                }
 
-            // A bare name (no `$`) is a path lookup against the data, not a
-            // function reference. If it happens to name a built-in, the user
-            // most likely forgot the leading `$` (T1005).
-            if functions.contains_key(name.as_str()) || bindings.contains_key(name.as_str()) {
-                return Err(Error::new(
-                    "T1005",
-                    format!("Attempted to invoke a non-function. Did you mean ${name}?"),
-                ));
+                let steps = procedure
+                    .get("steps")
+                    .and_then(Value::as_array)
+                    .ok_or_else(|| Error::new("E2008", "Procedure path missing steps"))?;
+                if steps.len() != 1 {
+                    return Err(Error::new("T1006", "Procedure is not callable"));
+                }
+
+                let step = &steps[0];
+                let raw = step
+                    .get("value")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                let name = raw.trim_start_matches('$').to_owned();
+
+                // A `$`-prefixed path step refers to a function/variable.
+                if raw.starts_with('$') {
+                    if let Some(JsonValue::Function(func)) = bindings.get(name.as_str()) {
+                        return Ok(func.clone());
+                    }
+                    return functions
+                        .get(name.as_str())
+                        .cloned()
+                        .ok_or_else(|| Error::new("T1006", "Procedure is not callable"));
+                }
+
+                // A bare name (no `$`) is a path lookup against the data, not a
+                // function reference. If it happens to name a built-in, the user
+                // most likely forgot the leading `$` (T1005).
+                if functions.contains_key(name.as_str()) || bindings.contains_key(name.as_str()) {
+                    return Err(Error::new(
+                        "T1005",
+                        format!("Attempted to invoke a non-function. Did you mean ${name}?"),
+                    ));
+                }
+                Err(Error::new("T1006", "Procedure is not callable"))
             }
-            Err(Error::new("T1006", "Procedure is not callable"))
-        }
-        _ => {
-            let value = eval(procedure, input, focus, functions, bindings).await?;
-            match value {
-                JsonValue::Function(func) => Ok(func),
-                _ => Err(Error::new("T1006", "Procedure is not callable")),
+            _ => {
+                let value = eval(procedure, input, focus, functions, bindings).await?;
+                match value {
+                    JsonValue::Function(func) => Ok(func),
+                    _ => Err(Error::new("T1006", "Procedure is not callable")),
+                }
             }
         }
-    }
     })
 }
 
@@ -750,45 +761,48 @@ pub(super) fn eval_apply<'a>(
     bindings: &'a Bindings,
 ) -> BoxFuture<'a, Result<JsonValue, Error>> {
     Box::pin(async move {
-    let lhs = node
-        .get("lhs")
-        .ok_or_else(|| Error::new("E2009", "Apply node missing lhs"))?;
-    let rhs = node
-        .get("rhs")
-        .ok_or_else(|| Error::new("E2010", "Apply node missing rhs"))?;
+        let lhs = node
+            .get("lhs")
+            .ok_or_else(|| Error::new("E2009", "Apply node missing lhs"))?;
+        let rhs = node
+            .get("rhs")
+            .ok_or_else(|| Error::new("E2010", "Apply node missing rhs"))?;
 
-    let base = eval(lhs, input, focus, functions, bindings).await?;
+        let base = eval(lhs, input, focus, functions, bindings).await?;
 
-    if rhs.get("type").and_then(Value::as_str) == Some("transform") {
-        return eval_transform_apply(rhs, input, &base, functions, bindings).await;
-    }
-
-    if rhs.get("type").and_then(Value::as_str) == Some("function") {
-        return eval_function_with_applyto(rhs, input, focus, functions, bindings, &base).await;
-    }
-
-    let candidate = eval(rhs, input, &base, functions, bindings).await?;
-    match candidate {
-        JsonValue::Function(callable) => {
-            if let JsonValue::Function(first) = &base {
-                // Function chaining: `func1 ~> func2` builds the composition
-                // λ($x){ func2(func1($x)) }.
-                return Ok(JsonValue::Function(JsonFunction::new(Arc::new(
-                    ChainCallable {
-                        first: first.clone(),
-                        second: callable,
-                    },
-                ))));
-            }
-            let ctx = FunctionContext::with_focus(JsonataFocus::new(base.clone()))
-                .with_budget(Some(bindings.budget().clone()));
-            callable.call_forced(ctx, vec![base]).await.map_err(Error::from)
+        if rhs.get("type").and_then(Value::as_str) == Some("transform") {
+            return eval_transform_apply(rhs, input, &base, functions, bindings).await;
         }
-        _ => Err(Error::new(
-            "T2006",
-            "The right side of the function application operator ~> must be a function",
-        )),
-    }
+
+        if rhs.get("type").and_then(Value::as_str) == Some("function") {
+            return eval_function_with_applyto(rhs, input, focus, functions, bindings, &base).await;
+        }
+
+        let candidate = eval(rhs, input, &base, functions, bindings).await?;
+        match candidate {
+            JsonValue::Function(callable) => {
+                if let JsonValue::Function(first) = &base {
+                    // Function chaining: `func1 ~> func2` builds the composition
+                    // λ($x){ func2(func1($x)) }.
+                    return Ok(JsonValue::Function(JsonFunction::new(Arc::new(
+                        ChainCallable {
+                            first: first.clone(),
+                            second: callable,
+                        },
+                    ))));
+                }
+                let ctx = FunctionContext::with_focus(JsonataFocus::new(base.clone()))
+                    .with_budget(Some(bindings.budget().clone()));
+                callable
+                    .call_forced(ctx, vec![base])
+                    .await
+                    .map_err(Error::from)
+            }
+            _ => Err(Error::new(
+                "T2006",
+                "The right side of the function application operator ~> must be a function",
+            )),
+        }
     })
 }
 
@@ -833,10 +847,10 @@ pub(super) fn eval_partial<'a>(
     bindings: &'a Bindings,
 ) -> BoxFuture<'a, Result<JsonValue, Error>> {
     Box::pin(async move {
-    let procedure = node
-        .get("procedure")
-        .ok_or_else(|| Error::new("E2033", "Partial node missing procedure"))?;
-    let target = resolve_callable(procedure, input, focus, functions, bindings).await.map_err(|_| {
+        let procedure = node
+            .get("procedure")
+            .ok_or_else(|| Error::new("E2033", "Partial node missing procedure"))?;
+        let target = resolve_callable(procedure, input, focus, functions, bindings).await.map_err(|_| {
         // Distinguish "forgot the leading $" (the bare name matches a builtin
         // or variable) from a genuinely unknown procedure.
         let bare_name = if procedure.get("type").and_then(Value::as_str) == Some("path") {
@@ -862,28 +876,30 @@ pub(super) fn eval_partial<'a>(
         }
         Error::new("T1008", "Attempted to partially apply a non-function")
     })?;
-    let arguments = node
-        .get("arguments")
-        .and_then(Value::as_array)
-        .ok_or_else(|| Error::new("E2034", "Partial node missing arguments"))?;
+        let arguments = node
+            .get("arguments")
+            .and_then(Value::as_array)
+            .ok_or_else(|| Error::new("E2034", "Partial node missing arguments"))?;
 
-    let mut template = Vec::with_capacity(arguments.len());
-    for arg in arguments {
-        let is_placeholder = arg.get("type").and_then(Value::as_str) == Some("operator")
-            && arg.get("value").and_then(Value::as_str) == Some("?");
-        if is_placeholder {
-            template.push(PartialArg::Placeholder);
-            continue;
+        let mut template = Vec::with_capacity(arguments.len());
+        for arg in arguments {
+            let is_placeholder = arg.get("type").and_then(Value::as_str) == Some("operator")
+                && arg.get("value").and_then(Value::as_str) == Some("?");
+            if is_placeholder {
+                template.push(PartialArg::Placeholder);
+                continue;
+            }
+            template.push(PartialArg::Value(
+                eval(arg, input, focus, functions, bindings).await?,
+            ));
         }
-        template.push(PartialArg::Value(eval(arg, input, focus, functions, bindings).await?));
-    }
 
-    Ok(JsonValue::Function(JsonFunction::new(Arc::new(
-        PartialCallable {
-            target,
-            template,
-            captured_focus: focus.clone(),
-        },
-    ))))
+        Ok(JsonValue::Function(JsonFunction::new(Arc::new(
+            PartialCallable {
+                target,
+                template,
+                captured_focus: focus.clone(),
+            },
+        ))))
     })
 }

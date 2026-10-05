@@ -7,8 +7,11 @@ fn main() {
     ];
     for e in exprs {
         match Parser::new().parse(e.to_string()) {
-          Ok(p)=> { println!("=== {} ===", e); println!("{}", serde_json::to_string_pretty(p.ast()).unwrap()); }
-          Err(err)=> println!("=== {} ERR {:?} ===", e, err),
+            Ok(p) => {
+                println!("=== {} ===", e);
+                println!("{}", serde_json::to_string_pretty(p.ast()).unwrap());
+            }
+            Err(err) => println!("=== {} ERR {:?} ===", e, err),
         }
     }
 }

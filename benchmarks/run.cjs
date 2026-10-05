@@ -12,13 +12,21 @@ const median = (values) => {
   return n % 2 ? s[n >> 1] : (s[n / 2 - 1] + s[n / 2]) / 2;
 };
 const escape = (value) =>
-  String(value).replace(
-    /[&<>"']/g,
-    (c) =>
-      ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[
-        c
-      ],
-  );
+  String(value)
+    .replace(/[ \t]+$/gm, (whitespace) =>
+      Array.from(whitespace, (c) => (c === " " ? "&#32;" : "&#9;")).join(""),
+    )
+    .replace(
+      /[&<>"']/g,
+      (c) =>
+        ({
+          "&": "&amp;",
+          "<": "&lt;",
+          ">": "&gt;",
+          '"': "&quot;",
+          "'": "&#39;",
+        })[c],
+    );
 function equal(a, b, unordered = false) {
   if (Array.isArray(a) !== Array.isArray(b)) return false;
   if (Array.isArray(a) && Array.isArray(b) && unordered) {
@@ -288,9 +296,7 @@ async function main() {
     path.resolve("src/jsonata-rust/target/release/examples/benchmark_suite"),
   );
   const js = new Worker(process.execPath, [__filename, "--worker"]);
-  const output = path.resolve(
-    process.env.BENCHMARK_OUTPUT || "benchmarks/results",
-  );
+  const output = path.resolve("benchmarks/results");
   fs.mkdirSync(output, { recursive: true });
   const result = {
     date: new Date().toISOString(),

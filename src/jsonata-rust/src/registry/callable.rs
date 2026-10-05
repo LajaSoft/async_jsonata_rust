@@ -6,8 +6,9 @@ use crate::types::{FunctionContext, JsonCallable, JsonError, JsonValue};
 pub(super) struct BuiltinCallable {
     arity: Option<usize>,
     handler: fn(&[JsonValue]) -> Result<JsonValue, JsonError>,
-    async_handler:
-        Option<fn(FunctionContext, &[JsonValue]) -> BoxFuture<'static, Result<JsonValue, JsonError>>>,
+    async_handler: Option<
+        fn(FunctionContext, &[JsonValue]) -> BoxFuture<'static, Result<JsonValue, JsonError>>,
+    >,
 }
 
 impl BuiltinCallable {
@@ -24,7 +25,10 @@ impl BuiltinCallable {
 
     pub(super) fn async_fn(
         arity: Option<usize>,
-        handler: fn(FunctionContext, &[JsonValue]) -> BoxFuture<'static, Result<JsonValue, JsonError>>,
+        handler: fn(
+            FunctionContext,
+            &[JsonValue],
+        ) -> BoxFuture<'static, Result<JsonValue, JsonError>>,
     ) -> Self {
         Self {
             arity,

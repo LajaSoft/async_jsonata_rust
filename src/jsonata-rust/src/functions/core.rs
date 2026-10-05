@@ -13,39 +13,75 @@ fn clone_array_elements(array: &JsonArray) -> Vec<JsonValue> {
     array.elements.clone()
 }
 
-pub fn lookup(input: &JsonValue, key: &str) -> JsonValue {
+pub(crate) enum LookupResult<'a> {
+    Value(&'a JsonValue),
+    Sequence(Vec<&'a JsonValue>),
+}
+
+impl<'a> LookupResult<'a> {
+    pub(crate) fn len(&self) -> usize {
+        match self {
+            Self::Value(JsonValue::Undefined) => 0,
+            Self::Value(JsonValue::Array(array)) => array.elements.len(),
+            Self::Value(_) => 1,
+            Self::Sequence(items) => items.len(),
+        }
+    }
+
+    pub(crate) fn get(&self, index: usize) -> Option<&'a JsonValue> {
+        match self {
+            Self::Value(JsonValue::Undefined) => None,
+            Self::Value(JsonValue::Array(array)) => array.elements.get(index),
+            Self::Value(value) => (index == 0).then_some(*value),
+            Self::Sequence(items) => items.get(index).copied(),
+        }
+    }
+
+    fn append_items(self, target: &mut Vec<&'a JsonValue>) {
+        match self {
+            Self::Value(JsonValue::Undefined) => {}
+            Self::Value(JsonValue::Array(array)) => target.extend(array.elements.iter()),
+            Self::Value(value) => target.push(value),
+            Self::Sequence(items) => target.extend(items),
+        }
+    }
+
+    pub(crate) fn into_owned(self) -> JsonValue {
+        match self {
+            Self::Value(value) => value.clone(),
+            Self::Sequence(items) if items.is_empty() => JsonValue::Undefined,
+            Self::Sequence(items) => JsonValue::Array(JsonArray::new(
+                items.into_iter().cloned().collect(),
+                true,
+                false,
+            )),
+        }
+    }
+}
+
+pub(crate) fn lookup_ref<'a>(input: &'a JsonValue, key: &str) -> LookupResult<'a> {
     match input {
-        JsonValue::Undefined => JsonValue::Undefined,
         JsonValue::Array(array) => {
-            let mut results: Vec<JsonValue> = Vec::new();
+            let mut results = Vec::new();
             for item in &array.elements {
-                let resolved = lookup(item, key);
-                match resolved {
-                    JsonValue::Undefined => {}
-                    JsonValue::Array(seq) => {
-                        for element in seq.elements {
-                            results.push(element);
-                        }
-                    }
-                    value => results.push(value),
-                }
+                lookup_ref(item, key).append_items(&mut results);
             }
-            if results.is_empty() {
-                JsonValue::Undefined
-            } else {
-                JsonValue::Array(JsonArray::new(results, true, false))
-            }
+            LookupResult::Sequence(results)
         }
         JsonValue::Object(JsonObject(props)) => {
             for (prop_key, value) in props {
                 if prop_key == key {
-                    return value.clone();
+                    return LookupResult::Value(value);
                 }
             }
-            JsonValue::Undefined
+            LookupResult::Sequence(Vec::new())
         }
-        _ => JsonValue::Undefined,
+        _ => LookupResult::Sequence(Vec::new()),
     }
+}
+
+pub fn lookup(input: &JsonValue, key: &str) -> JsonValue {
+    lookup_ref(input, key).into_owned()
 }
 
 pub fn append(left: &JsonValue, right: &JsonValue) -> JsonValue {

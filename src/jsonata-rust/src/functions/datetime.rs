@@ -13,14 +13,48 @@ use crate::types::JsonError;
 // ---------------------------------------------------------------------------
 
 const FEW: [&str; 20] = [
-    "Zero", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine", "Ten",
-    "Eleven", "Twelve", "Thirteen", "Fourteen", "Fifteen", "Sixteen", "Seventeen", "Eighteen",
+    "Zero",
+    "One",
+    "Two",
+    "Three",
+    "Four",
+    "Five",
+    "Six",
+    "Seven",
+    "Eight",
+    "Nine",
+    "Ten",
+    "Eleven",
+    "Twelve",
+    "Thirteen",
+    "Fourteen",
+    "Fifteen",
+    "Sixteen",
+    "Seventeen",
+    "Eighteen",
     "Nineteen",
 ];
 const ORDINALS: [&str; 20] = [
-    "Zeroth", "First", "Second", "Third", "Fourth", "Fifth", "Sixth", "Seventh", "Eighth", "Ninth",
-    "Tenth", "Eleventh", "Twelfth", "Thirteenth", "Fourteenth", "Fifteenth", "Sixteenth",
-    "Seventeenth", "Eighteenth", "Nineteenth",
+    "Zeroth",
+    "First",
+    "Second",
+    "Third",
+    "Fourth",
+    "Fifth",
+    "Sixth",
+    "Seventh",
+    "Eighth",
+    "Ninth",
+    "Tenth",
+    "Eleventh",
+    "Twelfth",
+    "Thirteenth",
+    "Fourteenth",
+    "Fifteenth",
+    "Sixteenth",
+    "Seventeenth",
+    "Eighteenth",
+    "Nineteenth",
 ];
 const DECADES: [&str; 9] = [
     "Twenty", "Thirty", "Forty", "Fifty", "Sixty", "Seventy", "Eighty", "Ninety", "Hundred",
@@ -495,7 +529,11 @@ fn format_integer_internal(value: f64, format: &IntegerFormat) -> Result<String,
 
     match format.primary {
         Primary::Letters => {
-            let a = if format.case == TCase::Upper { 'A' } else { 'a' };
+            let a = if format.case == TCase::Upper {
+                'A'
+            } else {
+                'a'
+            };
             formatted = decimal_to_letters(abs as u64, a);
         }
         Primary::Roman => {
@@ -608,7 +646,11 @@ pub fn parse_integer(value: &str, picture: &str) -> Result<f64, JsonError> {
     let format = analyse_integer_picture(picture)?;
     match format.primary {
         Primary::Letters => {
-            let a = if format.case == TCase::Upper { 'A' } else { 'a' };
+            let a = if format.case == TCase::Upper {
+                'A'
+            } else {
+                'a'
+            };
             Ok(letters_to_decimal(value, a))
         }
         Primary::Roman => {
@@ -740,7 +782,10 @@ fn analyse_datetime_picture(picture: &str) -> Result<Vec<Part>, JsonError> {
             add_literal(&mut spec, start, pos);
             start = pos;
             // find closing ]
-            let close = chars[start..].iter().position(|&c| c == ']').map(|p| p + start);
+            let close = chars[start..]
+                .iter()
+                .position(|&c| c == ']')
+                .map(|p| p + start);
             let close = match close {
                 Some(c) => c,
                 None => return Err(JsonError::new("D3135", "no closing bracket")),
@@ -863,11 +908,28 @@ fn analyse_datetime_picture(picture: &str) -> Result<Vec<Part>, JsonError> {
 // ---------------------------------------------------------------------------
 
 const MONTHS: [&str; 12] = [
-    "January", "February", "March", "April", "May", "June", "July", "August", "September",
-    "October", "November", "December",
+    "January",
+    "February",
+    "March",
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December",
 ];
 const DAYS: [&str; 8] = [
-    "", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday",
+    "",
+    "Monday",
+    "Tuesday",
+    "Wednesday",
+    "Thursday",
+    "Friday",
+    "Saturday",
+    "Sunday",
 ];
 
 const MILLIS_IN_DAY: i64 = 1000 * 60 * 60 * 24;
@@ -885,12 +947,9 @@ fn date_utc_ymd(year: i64, month0: i64, day: i64) -> i64 {
         m -= 12;
         y += 1;
     }
-    let date = time::Date::from_calendar_date(
-        y as i32,
-        time::Month::try_from((m + 1) as u8).unwrap(),
-        1,
-    )
-    .unwrap();
+    let date =
+        time::Date::from_calendar_date(y as i32, time::Month::try_from((m + 1) as u8).unwrap(), 1)
+            .unwrap();
     let base = date.midnight().assume_utc().unix_timestamp() * 1000;
     base + (day - 1) * MILLIS_IN_DAY
 }
@@ -977,13 +1036,21 @@ fn get_datetime_fragment(dt: OffsetDateTime, component: char) -> Fragment {
             let mut week = delta_weeks(start1, today);
             if week > 4.0 {
                 // next month
-                let (ny, nm) = if month0 == 11 { (year + 1, 0) } else { (year, month0 + 1) };
+                let (ny, nm) = if month0 == 11 {
+                    (year + 1, 0)
+                } else {
+                    (year, month0 + 1)
+                };
                 let start_following = start_of_first_week(ny, nm);
                 if today >= start_following {
                     week = 1.0;
                 }
             } else if week < 1.0 {
-                let (py, pm) = if month0 == 0 { (year - 1, 11) } else { (year, month0 - 1) };
+                let (py, pm) = if month0 == 0 {
+                    (year - 1, 11)
+                } else {
+                    (year, month0 - 1)
+                };
                 let start_prev = start_of_first_week(py, pm);
                 week = delta_weeks(start_prev, today);
             }
@@ -1003,7 +1070,11 @@ fn get_datetime_fragment(dt: OffsetDateTime, component: char) -> Fragment {
         }
         'x' => {
             let start_iso = start_of_first_week(year, month0);
-            let (nm_y, nm_m) = if month0 == 11 { (year + 1, 0) } else { (year, month0 + 1) };
+            let (nm_y, nm_m) = if month0 == 11 {
+                (year + 1, 0)
+            } else {
+                (year, month0 + 1)
+            };
             let end_iso = start_of_first_week(nm_y, nm_m);
             let now = dt.unix_timestamp() * 1000 + dt.millisecond() as i64;
             if now < start_iso {
@@ -1023,7 +1094,11 @@ fn get_datetime_fragment(dt: OffsetDateTime, component: char) -> Fragment {
             }
             Fragment::Num(h as f64)
         }
-        'P' => Fragment::Text(if dt.hour() >= 12 { "pm".into() } else { "am".into() }),
+        'P' => Fragment::Text(if dt.hour() >= 12 {
+            "pm".into()
+        } else {
+            "am".into()
+        }),
         'm' => Fragment::Num(dt.minute() as f64),
         's' => Fragment::Num(dt.second() as f64),
         'f' => Fragment::Num(dt.millisecond() as f64),
@@ -1207,8 +1282,7 @@ pub fn to_millis_iso(timestamp: &str) -> Result<f64, JsonError> {
             ),
         ));
     }
-    parse_iso8601(timestamp)
-        .ok_or_else(|| JsonError::new("D3110", "invalid ISO 8601 timestamp"))
+    parse_iso8601(timestamp).ok_or_else(|| JsonError::new("D3110", "invalid ISO 8601 timestamp"))
 }
 
 /// Matches the JS regex:
@@ -1228,11 +1302,20 @@ fn iso8601_matches(s: &str) -> bool {
         i += 1;
     }
     // (-[01]\d)*
-    while i + 2 < n + 1 && i + 2 <= n && c[i] == '-' && (c[i + 1] == '0' || c[i + 1] == '1') && c.get(i + 2).map_or(false, |d| d.is_ascii_digit()) {
+    while i + 2 < n + 1
+        && i + 2 <= n
+        && c[i] == '-'
+        && (c[i + 1] == '0' || c[i + 1] == '1')
+        && c.get(i + 2).map_or(false, |d| d.is_ascii_digit())
+    {
         i += 3;
     }
     // (-[0-3]\d)*
-    while i + 2 <= n && c[i] == '-' && ('0'..='3').contains(&c[i + 1]) && c.get(i + 2).map_or(false, |d| d.is_ascii_digit()) {
+    while i + 2 <= n
+        && c[i] == '-'
+        && ('0'..='3').contains(&c[i + 1])
+        && c.get(i + 2).map_or(false, |d| d.is_ascii_digit())
+    {
         i += 3;
     }
     // (T[0-2]\d:[0-5]\d:[0-5]\d)*
@@ -1274,7 +1357,11 @@ fn iso8601_matches(s: &str) -> bool {
             if i < n && c[i] == ':' {
                 i += 1;
             }
-            if i + 1 >= n + 1 || i + 2 > n || !('0'..='5').contains(&c[i]) || !c[i + 1].is_ascii_digit() {
+            if i + 1 >= n + 1
+                || i + 2 > n
+                || !('0'..='5').contains(&c[i])
+                || !c[i + 1].is_ascii_digit()
+            {
                 return false;
             }
             i += 2;
@@ -1361,8 +1448,8 @@ fn parse_iso8601(s: &str) -> Option<f64> {
     }
 
     let base = date_utc_ymd(year, month - 1, day);
-    let total = base + ((hour * 60 + minute) * 60 + second) * 1000 + millis
-        - tz_offset_min * 60 * 1000;
+    let total =
+        base + ((hour * 60 + minute) * 60 + second) * 1000 + millis - tz_offset_min * 60 * 1000;
     Some(total as f64)
 }
 
@@ -1622,7 +1709,8 @@ fn build_regex_part(part: &Part) -> Result<RegexPart, JsonError> {
                 p.parse_kind = ParseKind::Timezone;
                 p.tz_is_z = component == 'z';
                 let int_format = marker.integer_format.as_ref().unwrap();
-                let separator = if !int_format.regular && int_format.grouping_separators.len() == 1 {
+                let separator = if !int_format.regular && int_format.grouping_separators.len() == 1
+                {
                     Some(int_format.grouping_separators[0].character)
                 } else if int_format.regular {
                     Some(int_format.regular_char)
@@ -1710,7 +1798,11 @@ fn build_integer_regex(format: &IntegerFormat) -> Result<RegexPart, JsonError> {
             p.ordinal = format.ordinal;
             p.regular = format.regular;
             p.zero_code = format.zero_code;
-            p.grouping_chars = format.grouping_separators.iter().map(|s| s.character).collect();
+            p.grouping_chars = format
+                .grouping_separators
+                .iter()
+                .map(|s| s.character)
+                .collect();
             let mut regex = String::from("[0-9]");
             if let Some(pw) = format.parse_width {
                 regex.push_str(&format!("{{{pw}}}"));

@@ -493,7 +493,10 @@ mod tests {
             max(&num_array(&[1.0, 3.5, 2.0])).unwrap(),
             JsonValue::Number(3.5)
         );
-        assert_eq!(max(&JsonValue::Number(7.0)).unwrap(), JsonValue::Number(7.0));
+        assert_eq!(
+            max(&JsonValue::Number(7.0)).unwrap(),
+            JsonValue::Number(7.0)
+        );
     }
 
     #[test]
@@ -522,7 +525,10 @@ mod tests {
             JsonValue::Number(3.0)
         );
         assert_eq!(average(&num_array(&[])).unwrap(), JsonValue::Undefined);
-        assert_eq!(average(&JsonValue::Undefined).unwrap(), JsonValue::Undefined);
+        assert_eq!(
+            average(&JsonValue::Undefined).unwrap(),
+            JsonValue::Undefined
+        );
     }
 
     #[test]

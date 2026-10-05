@@ -240,7 +240,10 @@ fn run_case(case: &Case) -> Outcome {
             if e.code() == expected {
                 Outcome::Pass
             } else {
-                Outcome::Fail(format!("expected error {expected}, parse error {}", e.code()))
+                Outcome::Fail(format!(
+                    "expected error {expected}, parse error {}",
+                    e.code()
+                ))
             }
         }
         (_, Err(e)) => Outcome::Fail(format!("parse error {}: {}", e.code(), e.message())),
@@ -288,10 +291,7 @@ fn run_case(case: &Case) -> Outcome {
 fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
     let show_failures = args.iter().any(|a| a == "--failures");
-    let group_filter: Option<String> = args
-        .iter()
-        .find(|a| !a.starts_with("--"))
-        .cloned();
+    let group_filter: Option<String> = args.iter().find(|a| !a.starts_with("--")).cloned();
 
     let root = suite_root();
     let datasets = load_datasets(&root);
@@ -326,9 +326,10 @@ fn main() {
         for case in &cases {
             match run_case(case) {
                 Outcome::Pass => gp += 1,
-                Outcome::Fail(msg) => {
-                    failures.push(format!("    [{}] {}\n      -> {}", case.description, case.expr, msg))
-                }
+                Outcome::Fail(msg) => failures.push(format!(
+                    "    [{}] {}\n      -> {}",
+                    case.description, case.expr, msg
+                )),
             }
         }
         total_pass += gp;

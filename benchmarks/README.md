@@ -64,75 +64,55 @@ Verification covers:
 - All Rust library, integration, official-suite and documentation tests.
 - Full benchmark traversal and report coverage, with each fixture represented.
 
-## Performance diagnosis
+## Investigating a selected case
 
-The Rust worker also accepts `mode`: `parse`, `eval-sync`, `eval-async`,
-`full-sync` (default), or `full-async`. Evaluation-only modes prepare the AST
-outside timing. Async modes use `futures::executor::block_on` on the current
-thread; Tokio is not involved. Full modes include the same parse + evaluation
-work as the comparative report.
+One current Rust/JS suite report is kept in `results/report.html`, with raw
+samples in `results/results.json`. Every run overwrites it. There are no
+historical reports or comparisons against previous Rust implementations.
 
-```bash
-# Run before editing the evaluator, then again with the optimized release build:
-docker compose run --rm benchmark-js node benchmarks/diagnose.cjs before
-docker compose run --rm benchmark-js node benchmarks/diagnose.cjs after
-
-# Preserve the original full-suite report and measure the optimized version:
-docker compose run --rm -e BENCHMARK_OUTPUT=benchmarks/results/optimized benchmark-js
-```
-
-`results/diagnostics-before.json`, `diagnostics-executor.json` and
-`diagnostics-after.json` record the original facade, ready-first facade only,
-and ready-first facade plus allocation-free operator precedence respectively.
-The diagnostic sample is 18 representative cases, with 7 batches, 20 warmups
-and a 20 ms batch target. The full suite remains the performance coverage check.
-
-The original sync facade spawned and joined an OS thread for every evaluation.
-The optimized facade polls once on the caller, returning immediately if ready.
-Only a suspended future moves to a worker. A stable forwarding waker preserves
-notifications across that handoff; the same future continues without repeating
-side effects. Ready recursion retains on-demand stack growth. User panics are
-propagated instead of being mislabeled as JSONata recursion errors. The async
-entry points retain their existing cooperative behavior. No dependencies were
-added. Operator precedence is now a fixed match rather than a newly allocated
-HashMap of strings for each parser.
-
-Generate the combined before/after HTML and machine-readable summary:
+After rebuilding the release worker, inspect an exact fixture ID:
 
 ```bash
-docker compose run --rm benchmark-js node benchmarks/compare.cjs
+docker compose run --rm benchmark-js node benchmarks/diagnose.cjs \
+  'comparison-operators/deep-equals.json#17'
 ```
 
-Outputs: `results/optimization.html` and `results/optimization-summary.json`.
-The comparison uses the same case IDs in both full-suite runs and includes
-only pairs that passed expectations in both. It shows per-case original and
-optimized Rust times, JS times, and arithmetic mean/median of speedup ratios.
+This overwrites `results/diagnostics.json`: seven batches per stage, 20 warmups,
+a 20 ms target, and correctness checks. It separates Rust parsing, evaluation
+with a prepared AST (sync/async), and full Rust/JS execution. For expressions
+with one spaced equality operator, it also measures each operand and equality
+of prepared values separately. The equality stage includes binding preparation
+inside evaluation; it is not an isolated comparator microbenchmark. JS resolves
+operand reference values outside timing, only in this diagnostic tool.
 
-## Closure and next-step diagnosis
+The synchronous facade polls on the caller and moves only suspended futures to
+a worker. Async evaluation uses `futures::executor::block_on`; Tokio is not used.
+Input conversion, IPC and serialization remain outside timing.
 
-```bash
-docker compose run --rm --workdir /workspace/src/jsonata-rust dev \
-  cargo build --release --example benchmark_suite --example profile_chain
-docker compose run --rm benchmark-js node benchmarks/chain.cjs before
-# Apply the closure optimization and rebuild, then:
-docker compose run --rm benchmark-js node benchmarks/chain.cjs after
-docker compose run --rm --workdir /workspace/src/jsonata-rust dev \
-  cargo run --quiet --release --example profile_chain
-# Save profiler stdout as results/chain-allocations-before.json / after.json.
-docker compose run --rm -e BENCHMARK_OUTPUT=benchmarks/results/closures benchmark-js
-docker compose run --rm benchmark-js node benchmarks/chain-report.cjs
-```
+Function errors expose `position` and `token` separately from `message`, including
+errors propagated through lambdas. Both the suite and benchmark check fixture
+error messages when supplied. `JsonError::new(...).with_location(...)` constructs
+custom errors; direct struct literals must initialize the optional location
+fields. No additional Rust dependencies are required.
 
-`chain-analysis.html` separates parsing, composition construction, invocation of
-an already-built composition, evaluation with a prepared AST, and a 1000-step
-reduce. `chain.cjs` uses 7 batches; allocation counts come from a separate
-`profile_chain` executable and never instrument production timing. The worker's
-`call` mode prepares the function outside the timer and invokes it with `args`.
+## Executable AST
 
-Runtime function errors expose `position` and `token` separately from `message`,
-including errors propagated through lambdas. Both the suite and benchmark now
-check fixture error messages when supplied. Metadata normalization in JS is
-performed only for the untimed correctness result. Custom callable errors can
-use `JsonError::new(...).with_location(...)`; `JsonError` has optional public
-`position`/`token` fields, so direct struct literals must initialize those fields.
-No additional dependencies are required.
+Each `Expression` owns an executable AST. Regex literal nodes contain a prepared
+`JsonFunction`, lambda nodes contain parsed signatures, and `$eval('literal')`
+calls contain a prepared nested program. These products live with the node and
+are shared by expression/closure clones through `Arc`; no compilation cache is
+looked up during evaluation. Dynamic `$eval($source)` parses its current source
+at runtime. Applied calls use their actual prepended source argument.
+
+`Expression::ast()` and `into_ast()` retain the original JSON projection for
+inspection. Regex source/flags are retained as diagnostic and custom-engine
+metadata. Custom `RegexEngine` factories still run per literal evaluation and
+can override patterns unsupported by the native engine. Native compilation
+errors remain deferred until the affected node is evaluated.
+
+Matcher input/offset, bindings, focus, results and execution budgets are created
+for each call. Full benchmark timing includes parsing and preparing the outer
+AST on every iteration; evaluation-only diagnosis reuses its prepared program.
+Generated date regexes, integer/date picture analysis and dynamically supplied
+matcher descriptions remain runtime work and are separate optimization targets.
+No additional dependency or public API change is required.

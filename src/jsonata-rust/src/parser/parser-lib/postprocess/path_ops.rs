@@ -6,7 +6,8 @@ use super::bindings::{
     process_apply, process_binary_default, process_bind, process_focus_bind, process_index_bind,
 };
 use super::common::{
-    ensure_array_field, expr_position, is_type, last_path_step_mut, step_position,
+    ensure_array_field, expr_position, into_array, into_pair, is_type, last_path_step_mut, object,
+    step_position, take_field,
 };
 
 pub(super) fn process_binary(expr: Value) -> Result<Value, ParserError> {
@@ -28,14 +29,10 @@ pub(super) fn process_binary(expr: Value) -> Result<Value, ParserError> {
     }
 }
 
-pub(super) fn process_path(expr: Value) -> Result<Value, ParserError> {
-    let lhs = expr
-        .get("lhs")
-        .cloned()
+pub(super) fn process_path(mut expr: Value) -> Result<Value, ParserError> {
+    let lhs = take_field(&mut expr, "lhs")
         .ok_or_else(|| ParserError::new("S0206", expr_position(&expr)))?;
-    let rhs = expr
-        .get("rhs")
-        .cloned()
+    let rhs = take_field(&mut expr, "rhs")
         .ok_or_else(|| ParserError::new("S0206", expr_position(&expr)))?;
 
     let processed_lhs = process_ast(lhs)?;
@@ -92,11 +89,7 @@ pub(super) fn process_path(expr: Value) -> Result<Value, ParserError> {
     }
 
     if is_type(&processed_rhs, "path") {
-        if let Some(rest_steps) = processed_rhs
-            .get("steps")
-            .and_then(Value::as_array)
-            .cloned()
-        {
+        if let Some(rest_steps) = take_field(&mut processed_rhs, "steps").and_then(into_array) {
             if let Some(result_steps) = result.get_mut("steps").and_then(Value::as_array_mut) {
                 result_steps.extend(rest_steps);
             }
@@ -170,24 +163,20 @@ pub(super) fn process_path(expr: Value) -> Result<Value, ParserError> {
     Ok(result)
 }
 
-pub(super) fn process_predicate(expr: Value) -> Result<Value, ParserError> {
-    let lhs = expr
-        .get("lhs")
-        .cloned()
+pub(super) fn process_predicate(mut expr: Value) -> Result<Value, ParserError> {
+    let lhs = take_field(&mut expr, "lhs")
         .ok_or_else(|| ParserError::new("S0206", expr_position(&expr)))?;
-    let rhs = expr
-        .get("rhs")
-        .cloned()
+    let rhs = take_field(&mut expr, "rhs")
         .ok_or_else(|| ParserError::new("S0206", expr_position(&expr)))?;
     let position = expr_position(&expr);
 
     let mut result = process_ast(lhs)?;
     let predicate = process_ast(rhs)?;
-    let filter = json!({
-        "type": "filter",
-        "expr": predicate,
-        "position": position as u64,
-    });
+    let filter = object([
+        ("type", Value::String("filter".to_owned())),
+        ("expr", predicate),
+        ("position", Value::from(position)),
+    ]);
 
     if is_type(&result, "path") {
         let step = last_path_step_mut(&mut result, position)?;
@@ -213,15 +202,11 @@ pub(super) fn process_predicate(expr: Value) -> Result<Value, ParserError> {
     Ok(result)
 }
 
-pub(super) fn process_group_by(expr: Value) -> Result<Value, ParserError> {
-    let lhs = expr
-        .get("lhs")
-        .cloned()
+pub(super) fn process_group_by(mut expr: Value) -> Result<Value, ParserError> {
+    let lhs = take_field(&mut expr, "lhs")
         .ok_or_else(|| ParserError::new("S0206", expr_position(&expr)))?;
-    let rhs = expr
-        .get("rhs")
-        .and_then(Value::as_array)
-        .cloned()
+    let rhs = take_field(&mut expr, "rhs")
+        .and_then(into_array)
         .ok_or_else(|| ParserError::new("S0206", expr_position(&expr)))?;
 
     let mut result = process_ast(lhs)?;
@@ -234,24 +219,16 @@ pub(super) fn process_group_by(expr: Value) -> Result<Value, ParserError> {
 
     let mut group_pairs = Vec::with_capacity(rhs.len());
     for pair in rhs {
-        let pair_array = pair
-            .as_array()
-            .ok_or_else(|| ParserError::new("S0206", expr_position(&expr)))?;
-        if pair_array.len() != 2 {
-            return Err(ParserError::new("S0206", expr_position(&expr)));
-        }
-        group_pairs.push(Value::Array(vec![
-            process_ast(pair_array[0].clone())?,
-            process_ast(pair_array[1].clone())?,
-        ]));
+        let [key, value] = into_pair(pair, expr_position(&expr))?;
+        group_pairs.push(Value::Array(vec![process_ast(key)?, process_ast(value)?]));
     }
 
     result_map.insert(
         "group".to_string(),
-        json!({
-            "lhs": group_pairs,
-            "position": expr_position(&expr) as u64,
-        }),
+        object([
+            ("lhs", Value::Array(group_pairs)),
+            ("position", Value::from(expr_position(&expr))),
+        ]),
     );
 
     Ok(result)

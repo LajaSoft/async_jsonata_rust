@@ -167,7 +167,8 @@ where
 #[derive(Debug, Clone)]
 pub struct Expression {
     source: String,
-    ast: Value,
+    ast: crate::execution::Value,
+    json_ast: std::sync::OnceLock<Value>,
 }
 
 impl Expression {
@@ -192,7 +193,7 @@ impl Expression {
     /// # Ok::<(), async_jsonata_rust::Error>(())
     /// ```
     pub fn ast(&self) -> &Value {
-        &self.ast
+        self.json_ast.get_or_init(|| self.ast.to_json())
     }
 
     /// Consumes wrapper and returns AST value.
@@ -205,7 +206,9 @@ impl Expression {
     /// # Ok::<(), async_jsonata_rust::Error>(())
     /// ```
     pub fn into_ast(self) -> Value {
-        self.ast
+        self.json_ast
+            .into_inner()
+            .unwrap_or_else(|| self.ast.to_json())
     }
 }
 
@@ -268,7 +271,11 @@ impl Parser {
     pub fn parse(&self, source: impl Into<String>) -> Result<Expression, Error> {
         let source = source.into();
         let ast = parser::parse_expression(&source, self.recover)?;
-        Ok(Expression { source, ast })
+        Ok(Expression {
+            source,
+            ast: crate::execution::Value::compile(ast),
+            json_ast: std::sync::OnceLock::new(),
+        })
     }
 }
 
@@ -586,7 +593,7 @@ impl Evaluator {
         input: &JsonValue,
     ) -> Result<JsonValue, Error> {
         evaluator::evaluate_expression_async(
-            expression.ast(),
+            &expression.ast,
             input,
             self.functions.as_shared_map(),
             self.options.make_budget(),
@@ -654,7 +661,7 @@ impl Evaluator {
         bindings: &HashMap<String, JsonValue>,
     ) -> Result<JsonValue, Error> {
         evaluator::evaluate_expression_with_bindings_async(
-            expression.ast(),
+            &expression.ast,
             input,
             self.functions.as_shared_map(),
             bindings,

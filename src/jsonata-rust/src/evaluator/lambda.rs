@@ -3,9 +3,9 @@ use std::sync::Arc;
 use std::sync::RwLock;
 
 use futures::future::BoxFuture;
-use serde_json::Value;
 
 use crate::error::Error;
+use crate::execution::Value;
 use crate::types::{Budget, FunctionContext, JsonCallable, JsonError, JsonFunction, JsonValue};
 
 use super::{eval, Bindings, Functions};
@@ -213,9 +213,8 @@ pub(super) fn eval_lambda(
         .ok_or_else(|| Error::new("E2026", "Lambda missing body"))?;
     let signature = node
         .get("signature")
-        .and_then(Value::as_str)
-        .and_then(super::signature::Signature::parse)
-        .map(Arc::new);
+        .and_then(Value::as_signature)
+        .and_then(|signature| signature.parsed.clone());
 
     let callable = LambdaCallable {
         arg_names: arg_names.into(),

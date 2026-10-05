@@ -17,7 +17,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::task::Poll;
 
-use async_jsonata_rust::types::{FunctionContext, JsonCallable, JsonError, JsonFunction, JsonValue};
+use async_jsonata_rust::types::{
+    FunctionContext, JsonCallable, JsonError, JsonFunction, JsonValue,
+};
 use async_jsonata_rust::{Evaluator, FunctionRegistry, Parser};
 use futures::executor::{block_on, ThreadPool};
 use futures::future::BoxFuture;
@@ -29,13 +31,11 @@ use futures::task::SpawnExt;
 
 /// A non-tail recursive sum: `$rec($n-1)` is an operand of `+`, so each level
 /// stays live on the stack (counts against the non-tail depth guard).
-const NON_TAIL_SUM: &str =
-    "($rec := function($n){ $n = 0 ? 0 : $rec($n - 1) + $n }; $rec(200))";
+const NON_TAIL_SUM: &str = "($rec := function($n){ $n = 0 ? 0 : $rec($n - 1) + $n }; $rec(200))";
 
 /// A tail recursive countdown: the recursive call is the whole `then` branch, so
 /// it is tail-call optimised and only counts against the tail-step backstop.
-const TAIL_COUNTDOWN: &str =
-    "($count := function($n){ $n = 0 ? 0 : $count($n - 1) }; $count(200))";
+const TAIL_COUNTDOWN: &str = "($count := function($n){ $n = 0 ? 0 : $count($n - 1) }; $count(200))";
 
 #[test]
 fn non_tail_depth_limit_is_configurable() {

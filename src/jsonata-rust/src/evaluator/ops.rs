@@ -1,9 +1,9 @@
 use std::cmp::Ordering;
 
 use futures::future::BoxFuture;
-use serde_json::Value;
 
 use crate::error::Error;
+use crate::execution::Value;
 use crate::functions::core;
 use crate::types::{JsonArray, JsonObject, JsonValue};
 
@@ -17,58 +17,58 @@ pub(super) fn eval_binary<'a>(
     bindings: &'a Bindings,
 ) -> BoxFuture<'a, Result<JsonValue, Error>> {
     Box::pin(async move {
-    let op = node
-        .get("value")
-        .and_then(Value::as_str)
-        .unwrap_or_default();
-    let lhs = node
-        .get("lhs")
-        .ok_or_else(|| Error::new("E2012", "Binary node missing lhs"))?;
-    let rhs = node
-        .get("rhs")
-        .ok_or_else(|| Error::new("E2013", "Binary node missing rhs"))?;
+        let op = node
+            .get("value")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let lhs = node
+            .get("lhs")
+            .ok_or_else(|| Error::new("E2012", "Binary node missing lhs"))?;
+        let rhs = node
+            .get("rhs")
+            .ok_or_else(|| Error::new("E2013", "Binary node missing rhs"))?;
 
-    let left = eval(lhs, input, focus, functions, bindings).await?;
+        let left = eval(lhs, input, focus, functions, bindings).await?;
 
-    if op == "and" {
-        if !is_truthy(&left) {
-            return Ok(JsonValue::Bool(false));
+        if op == "and" {
+            if !is_truthy(&left) {
+                return Ok(JsonValue::Bool(false));
+            }
+            let right = eval(rhs, input, focus, functions, bindings).await?;
+            return Ok(JsonValue::Bool(is_truthy(&right)));
         }
-        let right = eval(rhs, input, focus, functions, bindings).await?;
-        return Ok(JsonValue::Bool(is_truthy(&right)));
-    }
 
-    if op == "or" {
-        if is_truthy(&left) {
-            return Ok(JsonValue::Bool(true));
+        if op == "or" {
+            if is_truthy(&left) {
+                return Ok(JsonValue::Bool(true));
+            }
+            let right = eval(rhs, input, focus, functions, bindings).await?;
+            return Ok(JsonValue::Bool(is_truthy(&right)));
         }
+
         let right = eval(rhs, input, focus, functions, bindings).await?;
-        return Ok(JsonValue::Bool(is_truthy(&right)));
-    }
 
-    let right = eval(rhs, input, focus, functions, bindings).await?;
-
-    match op {
-        "+" => number_binop(&left, &right, "+", |a, b| a + b),
-        "-" => number_binop(&left, &right, "-", |a, b| a - b),
-        "*" => number_binop(&left, &right, "*", |a, b| a * b),
-        "/" => number_binop(&left, &right, "/", |a, b| a / b),
-        "%" => number_binop(&left, &right, "%", |a, b| a % b),
-        "&" => Ok(JsonValue::String(concat_strings(&left, &right))),
-        ".." => range_op(&left, &right),
-        "in" => Ok(JsonValue::Bool(evaluate_includes(&left, &right))),
-        "=" => Ok(JsonValue::Bool(values_equal(&left, &right))),
-        "!=" => Ok(JsonValue::Bool(!values_equal(&left, &right))),
-        ">" => compare_values(&left, &right, "T2010", |o| o.is_gt()),
-        ">=" => compare_values(&left, &right, "T2010", |o| o.is_gt() || o.is_eq()),
-        "<" => compare_values(&left, &right, "T2009", |o| o.is_lt()),
-        "<=" => compare_values(&left, &right, "T2010", |o| o.is_lt() || o.is_eq()),
-        "and" | "or" => Err(Error::new("E2014", "Logical operator dispatch failure")),
-        _ => Err(Error::new(
-            "E2014",
-            format!("Unsupported binary operator: {op}"),
-        )),
-    }
+        match op {
+            "+" => number_binop(&left, &right, "+", |a, b| a + b),
+            "-" => number_binop(&left, &right, "-", |a, b| a - b),
+            "*" => number_binop(&left, &right, "*", |a, b| a * b),
+            "/" => number_binop(&left, &right, "/", |a, b| a / b),
+            "%" => number_binop(&left, &right, "%", |a, b| a % b),
+            "&" => Ok(JsonValue::String(concat_strings(&left, &right))),
+            ".." => range_op(&left, &right),
+            "in" => Ok(JsonValue::Bool(evaluate_includes(&left, &right))),
+            "=" => Ok(JsonValue::Bool(values_equal(&left, &right))),
+            "!=" => Ok(JsonValue::Bool(!values_equal(&left, &right))),
+            ">" => compare_values(&left, &right, "T2010", |o| o.is_gt()),
+            ">=" => compare_values(&left, &right, "T2010", |o| o.is_gt() || o.is_eq()),
+            "<" => compare_values(&left, &right, "T2009", |o| o.is_lt()),
+            "<=" => compare_values(&left, &right, "T2010", |o| o.is_lt() || o.is_eq()),
+            "and" | "or" => Err(Error::new("E2014", "Logical operator dispatch failure")),
+            _ => Err(Error::new(
+                "E2014",
+                format!("Unsupported binary operator: {op}"),
+            )),
+        }
     })
 }
 
@@ -299,10 +299,15 @@ pub(super) fn is_truthy(value: &JsonValue) -> bool {
 }
 
 pub(super) fn to_sequence(value: &JsonValue) -> Vec<JsonValue> {
+    sequence_items(value).to_vec()
+}
+
+/// Views the sequence without deep-copying its elements.
+pub(super) fn sequence_items(value: &JsonValue) -> &[JsonValue] {
     match value {
-        JsonValue::Undefined => Vec::new(),
-        JsonValue::Array(array) => array.elements.clone(),
-        other => vec![other.clone()],
+        JsonValue::Undefined => &[],
+        JsonValue::Array(array) => &array.elements,
+        other => std::slice::from_ref(other),
     }
 }
 

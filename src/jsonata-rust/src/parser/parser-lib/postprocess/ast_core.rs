@@ -1,7 +1,7 @@
 use serde_json::Value;
 
 use super::super::super::error::ParserError;
-use super::common::{is_type, map_position};
+use super::common::{into_array, into_pair, is_type, map_position};
 use super::path_ops::process_binary;
 
 pub(crate) fn process_ast(expr: Value) -> Result<Value, ParserError> {
@@ -90,7 +90,7 @@ fn process_unary(mut map: serde_json::Map<String, Value>) -> Result<Value, Parse
         let mut expressions = Vec::new();
         for item in map
             .remove("expressions")
-            .and_then(|v| v.as_array().cloned())
+            .and_then(into_array)
             .unwrap_or_default()
         {
             expressions.push(process_ast(item)?);
@@ -101,21 +101,9 @@ fn process_unary(mut map: serde_json::Map<String, Value>) -> Result<Value, Parse
 
     if unary_value == "{" {
         let mut pairs = Vec::new();
-        for pair in map
-            .remove("lhs")
-            .and_then(|v| v.as_array().cloned())
-            .unwrap_or_default()
-        {
-            let pair_array = pair
-                .as_array()
-                .ok_or_else(|| ParserError::new("S0206", position))?;
-            if pair_array.len() != 2 {
-                return Err(ParserError::new("S0206", position));
-            }
-            pairs.push(Value::Array(vec![
-                process_ast(pair_array[0].clone())?,
-                process_ast(pair_array[1].clone())?,
-            ]));
+        for pair in map.remove("lhs").and_then(into_array).unwrap_or_default() {
+            let [key, value] = into_pair(pair, position)?;
+            pairs.push(Value::Array(vec![process_ast(key)?, process_ast(value)?]));
         }
         result.insert("lhs".to_string(), Value::Array(pairs));
         return Ok(Value::Object(result));
@@ -164,7 +152,7 @@ fn process_function_or_partial(
     let mut arguments = Vec::new();
     for argument in map
         .remove("arguments")
-        .and_then(|v| v.as_array().cloned())
+        .and_then(into_array)
         .unwrap_or_default()
     {
         arguments.push(process_ast(argument)?);
@@ -296,7 +284,7 @@ fn process_block(mut map: serde_json::Map<String, Value>) -> Result<Value, Parse
     let mut has_consarray = false;
     for item in map
         .remove("expressions")
-        .and_then(|v| v.as_array().cloned())
+        .and_then(into_array)
         .unwrap_or_default()
     {
         let part = process_ast(item)?;
@@ -334,11 +322,7 @@ fn process_block(mut map: serde_json::Map<String, Value>) -> Result<Value, Parse
 
 fn process_path_value(mut map: serde_json::Map<String, Value>) -> Result<Value, ParserError> {
     let mut steps = Vec::new();
-    for step in map
-        .remove("steps")
-        .and_then(|v| v.as_array().cloned())
-        .unwrap_or_default()
-    {
+    for step in map.remove("steps").and_then(into_array).unwrap_or_default() {
         steps.push(process_ast(step)?);
     }
     map.insert("steps".to_string(), Value::Array(steps));

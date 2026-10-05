@@ -1,140 +1,122 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const assert = require("node:assert/strict");
-const { Worker, mean, median, loadCases, passes } = require("./run.cjs");
-
+const jsonata = require("jsonata");
+const { Worker, mean, loadCases, passes } = require("./run.cjs");
 async function main() {
-  const phase = process.argv[2];
+  const id = process.argv[2];
+  const selected = loadCases("src/jsonata/test/test-suite").find(
+    (c) => c.id === id,
+  );
   assert(
-    ["before", "executor", "after"].includes(phase),
-    "Use: diagnose.cjs before|executor|after",
+    selected,
+    "Supply an exact fixture ID, including #index for array fixtures",
   );
-  const reference = JSON.parse(
-    fs.readFileSync("benchmarks/results/results.json"),
-  );
-  const groups = [
-    "numeric-operators",
-    "comparison-operators",
-    "variables",
-    "predicates",
-    "function-sum",
-    "function-sort",
-    "object-constructor",
-    "joins",
-  ];
-  const comparable = new Set(
-    reference.rows.filter((r) => r.comparable).map((r) => r.id),
-  );
-  const suite = loadCases("src/jsonata/test/test-suite");
-  for (const group of groups)
-    assert(
-      suite.some((c) => c.group === group),
-      `Missing diagnostic group ${group}`,
-    );
-  const cases = groups.flatMap((group) =>
-    suite.filter((c) => c.group === group && comparable.has(c.id)).slice(0, 2),
-  );
-  cases.unshift({
-    id: "diagnostic/literal",
-    spec: { result: 1 },
-    request: { expr: "1", bindings: {} },
-  });
-  cases.unshift({
-    id: "diagnostic/arithmetic",
-    spec: { result: 43 },
-    request: { expr: "$x + 1", bindings: { x: 42 } },
-  });
-  const worker = new Worker(
+  const rust = new Worker(
     path.resolve("src/jsonata-rust/target/release/examples/benchmark_suite"),
   );
-  const config = {
-    samples: 7,
-    warmup: 20,
-    targetMs: 20,
-    minIterations: 5,
-    maxIterations: 10000,
-  };
-  const result = { phase, date: new Date().toISOString(), config, rows: [] };
+  const js = new Worker(process.execPath, [
+    path.resolve("benchmarks/run.cjs"),
+    "--worker",
+  ]);
+  const rows = [];
+  const stages = [
+    ["Rust", "parse", rust],
+    ["Rust", "eval-sync", rust],
+    ["Rust", "eval-async", rust],
+    ["Rust", "full-sync", rust],
+    ["JS", "full", js],
+  ].map(([engine, mode, worker]) => ({
+    engine,
+    mode,
+    worker,
+    request: { ...selected.request, mode },
+    spec: selected.spec,
+    stage: mode,
+  }));
   try {
-    for (const [index, c] of cases.entries()) {
-      const modes = [
-        "parse",
-        "eval-sync",
-        "eval-async",
-        "full-sync",
-        "full-async",
-      ];
-      if (index % 2) modes.reverse();
-      const times = {};
-      for (const mode of modes) {
-        const pilot = await worker.request(
-          {
-            ...c.request,
-            mode,
-            warmup: config.warmup,
-            iterations: 3,
-            samples: 1,
-          },
-          20000,
-        );
-        assert(
-          !pilot.outcome.failure,
-          `${c.id}/${mode}: ${JSON.stringify(pilot.outcome)}`,
-        );
-        const iterations = Math.min(
-          config.maxIterations,
-          Math.max(
-            config.minIterations,
-            Math.ceil((config.targetMs * 1000) / mean(pilot.samples_us)),
+    const operands = selected.request.expr.split(" = ");
+    if (operands.length === 2) {
+      const values = await Promise.all(
+        operands.map((expr) =>
+          jsonata(expr).evaluate(
+            selected.request.data,
+            selected.request.bindings,
           ),
-        );
-        const measured = await worker.request(
-          {
-            ...c.request,
-            mode,
-            warmup: 0,
-            iterations,
-            samples: config.samples,
-          },
-          20000,
-        );
-        assert(
-          mode === "parse"
-            ? measured.outcome.undefined
-            : passes(c.spec, measured.outcome),
-          `${c.id}/${mode}: ${JSON.stringify(measured.outcome)}`,
-        );
-        times[mode] = {
-          ...measured,
-          iterations,
-          mean_us: mean(measured.samples_us),
-        };
-      }
-      result.rows.push({ id: c.id, expr: c.request.expr, times });
-      console.log(
-        `${c.id}: parse ${times.parse.mean_us.toFixed(2)} µs; eval sync ${times["eval-sync"].mean_us.toFixed(2)} µs; eval async ${times["eval-async"].mean_us.toFixed(2)} µs`,
+        ),
       );
+      if (values.every((value) => value !== undefined)) {
+        operands.forEach((expr, i) =>
+          stages.push({
+            engine: "Rust",
+            mode: "eval-sync",
+            worker: rust,
+            stage: i === 0 ? "left-path" : "right-path",
+            request: { ...selected.request, expr, mode: "eval-sync" },
+            spec: { result: values[i] },
+          }),
+        );
+        stages.push({
+          engine: "Rust",
+          mode: "eval-sync",
+          worker: rust,
+          stage: "equality-only",
+          request: {
+            expr: "$left = $right",
+            bindings: { left: values[0], right: values[1] },
+            mode: "eval-sync",
+          },
+          spec: selected.spec,
+        });
+      }
+    }
+    for (const { engine, mode, worker, request, spec, stage } of stages) {
+      const pilot = await worker.request(
+        { ...request, warmup: 20, iterations: 3, samples: 1 },
+        20000,
+      );
+      assert(
+        pilot.samples_us.length && !pilot.outcome.failure,
+        JSON.stringify(pilot),
+      );
+      const iterations = Math.max(
+        3,
+        Math.min(10000, Math.ceil(20000 / mean(pilot.samples_us))),
+      );
+      const measured = await worker.request(
+        { ...request, warmup: 0, iterations, samples: 7 },
+        30000,
+      );
+      assert(
+        mode === "parse"
+          ? measured.outcome.undefined
+          : passes(spec, measured.outcome),
+        JSON.stringify(measured),
+      );
+      rows.push({
+        engine,
+        stage,
+        mode,
+        iterations,
+        ...measured,
+        mean_us: mean(measured.samples_us),
+      });
     }
   } finally {
-    worker.close();
+    rust.close();
+    js.close();
   }
-  result.summary = {
-    median_worker_overhead_us: median(
-      result.rows.map(
-        (r) => r.times["eval-sync"].mean_us - r.times["eval-async"].mean_us,
-      ),
-    ),
-    median_sync_vs_async: median(
-      result.rows.map(
-        (r) => r.times["full-sync"].mean_us / r.times["full-async"].mean_us,
-      ),
-    ),
+  const result = {
+    date: new Date().toISOString(),
+    id,
+    expr: selected.request.expr,
+    rows,
   };
   fs.writeFileSync(
-    `benchmarks/results/diagnostics-${phase}.json`,
+    "benchmarks/results/diagnostics.json",
     JSON.stringify(result, null, 2),
   );
-  console.log(result.summary);
+  console.log(JSON.stringify(result, null, 2));
 }
 main().catch((error) => {
   console.error(error);

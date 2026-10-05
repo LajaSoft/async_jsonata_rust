@@ -45,7 +45,9 @@ pub(super) fn register(registry: &mut HashMap<String, JsonFunction>) {
 
     registry.insert(
         "zip".to_string(),
-        JsonFunction::new(Arc::new(BuiltinCallable::sync_fn(None, |args| Ok(core::zip(args))))),
+        JsonFunction::new(Arc::new(BuiltinCallable::sync_fn(None, |args| {
+            Ok(core::zip(args))
+        }))),
     );
 
     registry.insert(

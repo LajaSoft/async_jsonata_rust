@@ -1,7 +1,7 @@
 use serde_json::Value;
 
 use super::super::super::error::ParserError;
-use super::common::map_position;
+use super::common::{into_array, into_pair, map_position};
 use super::slots::{
     adjust_stage_slots, apply_slot_aliases, collect_push_from_children, collect_push_slots,
     has_focus, new_parent_slot, seek_parent, set_seeking_parent, slot_level, ParentReferenceState,
@@ -189,15 +189,10 @@ fn annotate_parent_expr(
         if unary_value == "{" {
             if let Some(lhs) = map.remove("lhs") {
                 let mut pairs = Vec::new();
-                for pair in lhs.as_array().cloned().unwrap_or_default() {
-                    let pair_items = pair
-                        .as_array()
-                        .ok_or_else(|| ParserError::new("S0206", map_position(&map)))?;
-                    if pair_items.len() != 2 {
-                        return Err(ParserError::new("S0206", map_position(&map)));
-                    }
-                    let key = annotate_parent_expr(pair_items[0].clone(), state)?;
-                    let value = annotate_parent_expr(pair_items[1].clone(), state)?;
+                for pair in into_array(lhs).unwrap_or_default() {
+                    let [key, value] = into_pair(pair, map_position(&map))?;
+                    let key = annotate_parent_expr(key, state)?;
+                    let value = annotate_parent_expr(value, state)?;
                     pairs.push(Value::Array(vec![key, value]));
                 }
                 map.insert("lhs".to_string(), Value::Array(pairs));
@@ -348,11 +343,7 @@ fn annotate_parent_path(
 ) -> Result<Value, ParserError> {
     let position = map_position(&map);
     let mut steps = Vec::new();
-    for step in map
-        .remove("steps")
-        .and_then(|v| v.as_array().cloned())
-        .unwrap_or_default()
-    {
+    for step in map.remove("steps").and_then(into_array).unwrap_or_default() {
         steps.push(annotate_parent_expr(step, state)?);
     }
 
@@ -412,10 +403,10 @@ fn annotate_field_array(
     let Some(value) = map.remove(key) else {
         return Ok(());
     };
-    if let Some(items) = value.as_array() {
+    if let Value::Array(items) = value {
         let mut analyzed = Vec::with_capacity(items.len());
         for item in items {
-            analyzed.push(annotate_parent_expr(item.clone(), state)?);
+            analyzed.push(annotate_parent_expr(item, state)?);
         }
         map.insert(key.to_string(), Value::Array(analyzed));
         return Ok(());

@@ -60,11 +60,10 @@ impl AstNode {
 
 impl From<AstNode> for Value {
     fn from(mut node: AstNode) -> Self {
+        node.fields.insert("id".to_string(), Value::String(node.id));
+        node.fields.insert("value".to_string(), node.value);
         node.fields
-            .insert("id".to_string(), Value::String(node.id.clone()));
-        node.fields.insert("value".to_string(), node.value.clone());
-        node.fields
-            .insert("type".to_string(), Value::String(node.node_type.clone()));
+            .insert("type".to_string(), Value::String(node.node_type));
         node.fields
             .insert("position".to_string(), json!(node.position as u64));
         Value::Object(node.fields)

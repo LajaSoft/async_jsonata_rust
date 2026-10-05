@@ -18,7 +18,9 @@ fn value_json(value: &JsonValue) -> String {
         JsonValue::Null => "null".to_owned(),
         JsonValue::Bool(flag) => flag.to_string(),
         JsonValue::Number(num) => num.to_string(),
-        JsonValue::String(text) => serde_json::to_string(text).unwrap_or_else(|_| "\"\"".to_owned()),
+        JsonValue::String(text) => {
+            serde_json::to_string(text).unwrap_or_else(|_| "\"\"".to_owned())
+        }
         _ => "\"[complex]\"".to_owned(),
     }
 }
@@ -54,7 +56,10 @@ impl MatcherResult {
             })
             .collect::<Vec<JsonValue>>();
         let mut props = vec![
-            ("match".to_owned(), JsonValue::String(self.match_text.clone())),
+            (
+                "match".to_owned(),
+                JsonValue::String(self.match_text.clone()),
+            ),
             ("start".to_owned(), JsonValue::Number(self.start as f64)),
             ("end".to_owned(), JsonValue::Number(self.end as f64)),
             ("index".to_owned(), JsonValue::Number(self.start as f64)),
@@ -70,7 +75,9 @@ impl MatcherResult {
     }
 }
 
-fn matcher_result_from_json(value: JsonValue) -> std::result::Result<Option<MatcherResult>, JsonError> {
+fn matcher_result_from_json(
+    value: JsonValue,
+) -> std::result::Result<Option<MatcherResult>, JsonError> {
     match value {
         JsonValue::Undefined | JsonValue::Null => Ok(None),
         JsonValue::Object(object) => {
@@ -78,7 +85,10 @@ fn matcher_result_from_json(value: JsonValue) -> std::result::Result<Option<Matc
                 get_object_property(&object, "start"),
                 Some(JsonValue::Number(_))
             );
-            let has_end = matches!(get_object_property(&object, "end"), Some(JsonValue::Number(_)));
+            let has_end = matches!(
+                get_object_property(&object, "end"),
+                Some(JsonValue::Number(_))
+            );
             let has_groups = matches!(
                 get_object_property(&object, "groups"),
                 Some(JsonValue::Array(_))
@@ -101,7 +111,10 @@ fn matcher_result_from_json(value: JsonValue) -> std::result::Result<Option<Matc
                 Some(other) => {
                     return Err(JsonError::new(
                         "T1010",
-                        format!("Matcher result field 'match' must be string, got {:?}", other),
+                        format!(
+                            "Matcher result field 'match' must be string, got {:?}",
+                            other
+                        ),
                     ))
                 }
             };
@@ -112,7 +125,10 @@ fn matcher_result_from_json(value: JsonValue) -> std::result::Result<Option<Matc
                 Some(other) => {
                     return Err(JsonError::new(
                         "T1010",
-                        format!("Matcher result field 'start' must be number, got {:?}", other),
+                        format!(
+                            "Matcher result field 'start' must be number, got {:?}",
+                            other
+                        ),
                     ))
                 }
             };
@@ -145,7 +161,10 @@ fn matcher_result_from_json(value: JsonValue) -> std::result::Result<Option<Matc
                 Some(other) => {
                     return Err(JsonError::new(
                         "T1010",
-                        format!("Matcher result field 'groups' must be array, got {:?}", other),
+                        format!(
+                            "Matcher result field 'groups' must be array, got {:?}",
+                            other
+                        ),
                     ))
                 }
             };
@@ -359,8 +378,13 @@ pub async fn match_function(
     }
 
     let mut results = Vec::new();
-    let max_matches =
-        limit_value.and_then(|value| if value.is_finite() { Some(value.max(0.0) as usize) } else { None });
+    let max_matches = limit_value.and_then(|value| {
+        if value.is_finite() {
+            Some(value.max(0.0) as usize)
+        } else {
+            None
+        }
+    });
     if max_matches == Some(0) {
         return Ok(JsonValue::Undefined);
     }
@@ -454,14 +478,22 @@ pub async fn contains_function(
     }
     let input_text = match input {
         JsonValue::String(text) => text,
-        _ => return Err(JsonError::new("T0410", "Argument 1 of function contains must be string")),
+        _ => {
+            return Err(JsonError::new(
+                "T0410",
+                "Argument 1 of function contains must be string",
+            ))
+        }
     };
 
     match token {
         JsonValue::String(pattern) => Ok(JsonValue::Bool(input_text.contains(&pattern))),
         JsonValue::Object(_) => {
             let (source, flags) = regex_pattern_from_matcher(&token).ok_or_else(|| {
-                JsonError::new("T0410", "Argument 2 of function contains must be string or function")
+                JsonError::new(
+                    "T0410",
+                    "Argument 2 of function contains must be string or function",
+                )
             })?;
             let regex = build_rust_regex(&source, &flags)?;
             Ok(JsonValue::Bool(regex.is_match(&input_text)))
@@ -488,12 +520,22 @@ pub async fn split_function(
     }
     let input_text = match input {
         JsonValue::String(text) => text,
-        _ => return Err(JsonError::new("T0410", "Argument 1 of function split must be string")),
+        _ => {
+            return Err(JsonError::new(
+                "T0410",
+                "Argument 1 of function split must be string",
+            ))
+        }
     };
     let limit_value = match limit {
         JsonValue::Undefined => None,
         JsonValue::Number(num) => Some(num),
-        _ => return Err(JsonError::new("T0410", "Argument 3 of function split must be number")),
+        _ => {
+            return Err(JsonError::new(
+                "T0410",
+                "Argument 3 of function split must be number",
+            ))
+        }
     };
     if let Some(value) = limit_value {
         if value < 0.0 {
@@ -517,7 +559,9 @@ pub async fn split_function(
     let result: Vec<JsonValue> = match separator {
         JsonValue::String(separator_text) => {
             if separator_text.is_empty() {
-                let iter = input_text.chars().map(|ch| JsonValue::String(ch.to_string()));
+                let iter = input_text
+                    .chars()
+                    .map(|ch| JsonValue::String(ch.to_string()));
                 match max_items {
                     Some(max) => iter.take(max).collect(),
                     None => iter.collect(),
@@ -534,7 +578,10 @@ pub async fn split_function(
         }
         JsonValue::Object(_) => {
             let (source, flags) = regex_pattern_from_matcher(&separator).ok_or_else(|| {
-                JsonError::new("T0410", "Argument 2 of function split must be string or function")
+                JsonError::new(
+                    "T0410",
+                    "Argument 2 of function split must be string or function",
+                )
             })?;
             let regex = build_rust_regex(&source, &flags)?;
             let mut out: Vec<JsonValue> = Vec::new();
@@ -550,7 +597,9 @@ pub async fn split_function(
                         "Regular expression matches zero length string",
                     ));
                 }
-                out.push(JsonValue::String(input_text[start..matched.start()].to_owned()));
+                out.push(JsonValue::String(
+                    input_text[start..matched.start()].to_owned(),
+                ));
                 start = matched.end();
                 count += 1;
             }
@@ -614,7 +663,12 @@ pub async fn replace_function(
     }
     let input_text = match input {
         JsonValue::String(text) => text,
-        _ => return Err(JsonError::new("T0410", "Argument 1 of function replace must be string")),
+        _ => {
+            return Err(JsonError::new(
+                "T0410",
+                "Argument 1 of function replace must be string",
+            ))
+        }
     };
 
     if matches!(pattern, JsonValue::String(ref value) if value.is_empty()) {
@@ -627,7 +681,12 @@ pub async fn replace_function(
     let limit_value = match limit {
         JsonValue::Undefined => None,
         JsonValue::Number(num) => Some(num),
-        _ => return Err(JsonError::new("T0410", "Argument 4 of function replace must be number")),
+        _ => {
+            return Err(JsonError::new(
+                "T0410",
+                "Argument 4 of function replace must be number",
+            ))
+        }
     };
     if let Some(value) = limit_value {
         if value < 0.0 {
@@ -650,152 +709,162 @@ pub async fn replace_function(
         _ => None,
     };
 
-    let output = match pattern {
-        JsonValue::String(pattern_text) => {
-            let mut result = String::new();
-            let mut position = 0usize;
-            let mut count = 0usize;
-            while let Some(relative_index) = input_text[position..].find(&pattern_text) {
-                if let Some(limit_num) = limit_value {
-                    if (count as f64) >= limit_num {
-                        break;
-                    }
-                }
-                let absolute_index = position + relative_index;
-                result.push_str(&input_text[position..absolute_index]);
-                result.push_str(&replacement_literal);
-                position = absolute_index + pattern_text.len();
-                count += 1;
-            }
-            result.push_str(&input_text[position..]);
-            result
-        }
-        JsonValue::Object(_) => {
-            let (source, flags) = regex_pattern_from_matcher(&pattern).ok_or_else(|| {
-                JsonError::new("T0410", "Argument 2 of function replace must be string or function")
-            })?;
-            let regex = build_rust_regex(&source, &flags)?;
-            let mut result = String::new();
-            let mut position = 0usize;
-            let mut count = 0usize;
-            for captures in regex.captures_iter(&input_text) {
-                if let Some(limit_num) = limit_value {
-                    if (count as f64) >= limit_num {
-                        break;
-                    }
-                }
-                let Some(full_match) = captures.get(0) else {
-                    continue;
-                };
-                if full_match.as_str().is_empty() {
-                    return Err(JsonError::new(
-                        "D1004",
-                        "Regular expression matches zero length string",
-                    ));
-                }
-                result.push_str(&input_text[position..full_match.start()]);
-                let regex_match = MatcherResult {
-                    match_text: full_match.as_str().to_owned(),
-                    start: full_match.start(),
-                    end: full_match.end(),
-                    groups: captures
-                        .iter()
-                        .skip(1)
-                        .map(|group| group.map(|value| value.as_str().to_owned()))
-                        .collect(),
-                    next: None,
-                };
-                let replacement_value = if let Some(function) = &replacement_fn {
-                    let called = function
-                        .call_forced(focus.clone(), vec![regex_match.callback_object()])
-                        .await?;
-                    match called {
-                        JsonValue::String(text) => text,
-                        _ => {
-                            return Err(JsonError::new(
-                                "D3012",
-                                "Attempted to replace a matched string with a non-string value",
-                            ))
+    let output =
+        match pattern {
+            JsonValue::String(pattern_text) => {
+                let mut result = String::new();
+                let mut position = 0usize;
+                let mut count = 0usize;
+                while let Some(relative_index) = input_text[position..].find(&pattern_text) {
+                    if let Some(limit_num) = limit_value {
+                        if (count as f64) >= limit_num {
+                            break;
                         }
                     }
-                } else {
-                    replacement_string_from_match(&replacement_literal, &regex_match)
-                };
-                result.push_str(&replacement_value);
-                position = full_match.end();
-                count += 1;
+                    let absolute_index = position + relative_index;
+                    result.push_str(&input_text[position..absolute_index]);
+                    result.push_str(&replacement_literal);
+                    position = absolute_index + pattern_text.len();
+                    count += 1;
+                }
+                result.push_str(&input_text[position..]);
+                result
             }
-            result.push_str(&input_text[position..]);
-            result
-        }
-        JsonValue::Function(matcher) => {
-            let mut result = String::new();
-            let mut position = 0usize;
-            let mut count = 0usize;
-            let mut current_match =
-                evaluate_matcher(focus.clone(), &matcher, Some(input_text.clone())).await?;
-            while let Some(matched) = current_match {
-                if let Some(limit_num) = limit_value {
-                    if (count as f64) >= limit_num {
-                        break;
-                    }
-                }
-                if matched.match_text.is_empty() {
-                    return Err(JsonError::new(
-                        "D1004",
-                        "Regular expression matches zero length string",
-                    ));
-                }
-                let start = matched.start.max(position).min(input_text.len());
-                result.push_str(&input_text[position..start]);
-                let replacement_value = if let Some(function) = &replacement_fn {
-                    let called = function
-                        .call_forced(focus.clone(), vec![matched.callback_object()])
-                        .await?;
-                    match called {
-                        JsonValue::String(text) => text,
-                        _ => {
-                            return Err(JsonError::new(
-                                "D3012",
-                                "Attempted to replace a matched string with a non-string value",
-                            ))
+            JsonValue::Object(_) => {
+                let (source, flags) = regex_pattern_from_matcher(&pattern).ok_or_else(|| {
+                    JsonError::new(
+                        "T0410",
+                        "Argument 2 of function replace must be string or function",
+                    )
+                })?;
+                let regex = build_rust_regex(&source, &flags)?;
+                let mut result = String::new();
+                let mut position = 0usize;
+                let mut count = 0usize;
+                for captures in regex.captures_iter(&input_text) {
+                    if let Some(limit_num) = limit_value {
+                        if (count as f64) >= limit_num {
+                            break;
                         }
                     }
-                } else {
-                    replacement_string_from_match(&replacement_literal, &matched)
-                };
-                result.push_str(&replacement_value);
-                let end = matched.end.max(start).min(input_text.len());
-                position = end;
-                count += 1;
-                current_match = if let Some(next_matcher) = &matched.next {
-                    evaluate_matcher(focus.clone(), next_matcher, None).await?
-                } else {
-                    None
-                };
+                    let Some(full_match) = captures.get(0) else {
+                        continue;
+                    };
+                    if full_match.as_str().is_empty() {
+                        return Err(JsonError::new(
+                            "D1004",
+                            "Regular expression matches zero length string",
+                        ));
+                    }
+                    result.push_str(&input_text[position..full_match.start()]);
+                    let regex_match = MatcherResult {
+                        match_text: full_match.as_str().to_owned(),
+                        start: full_match.start(),
+                        end: full_match.end(),
+                        groups: captures
+                            .iter()
+                            .skip(1)
+                            .map(|group| group.map(|value| value.as_str().to_owned()))
+                            .collect(),
+                        next: None,
+                    };
+                    let replacement_value =
+                        if let Some(function) = &replacement_fn {
+                            let called = function
+                                .call_forced(focus.clone(), vec![regex_match.callback_object()])
+                                .await?;
+                            match called {
+                                JsonValue::String(text) => text,
+                                _ => return Err(JsonError::new(
+                                    "D3012",
+                                    "Attempted to replace a matched string with a non-string value",
+                                )),
+                            }
+                        } else {
+                            replacement_string_from_match(&replacement_literal, &regex_match)
+                        };
+                    result.push_str(&replacement_value);
+                    position = full_match.end();
+                    count += 1;
+                }
+                result.push_str(&input_text[position..]);
+                result
             }
-            result.push_str(&input_text[position..]);
-            result
-        }
-        _ => {
-            return Err(JsonError::new(
-                "T0410",
-                "Argument 2 of function replace must be string or function",
-            ))
-        }
-    };
+            JsonValue::Function(matcher) => {
+                let mut result = String::new();
+                let mut position = 0usize;
+                let mut count = 0usize;
+                let mut current_match =
+                    evaluate_matcher(focus.clone(), &matcher, Some(input_text.clone())).await?;
+                while let Some(matched) = current_match {
+                    if let Some(limit_num) = limit_value {
+                        if (count as f64) >= limit_num {
+                            break;
+                        }
+                    }
+                    if matched.match_text.is_empty() {
+                        return Err(JsonError::new(
+                            "D1004",
+                            "Regular expression matches zero length string",
+                        ));
+                    }
+                    let start = matched.start.max(position).min(input_text.len());
+                    result.push_str(&input_text[position..start]);
+                    let replacement_value =
+                        if let Some(function) = &replacement_fn {
+                            let called = function
+                                .call_forced(focus.clone(), vec![matched.callback_object()])
+                                .await?;
+                            match called {
+                                JsonValue::String(text) => text,
+                                _ => return Err(JsonError::new(
+                                    "D3012",
+                                    "Attempted to replace a matched string with a non-string value",
+                                )),
+                            }
+                        } else {
+                            replacement_string_from_match(&replacement_literal, &matched)
+                        };
+                    result.push_str(&replacement_value);
+                    let end = matched.end.max(start).min(input_text.len());
+                    position = end;
+                    count += 1;
+                    current_match = if let Some(next_matcher) = &matched.next {
+                        evaluate_matcher(focus.clone(), next_matcher, None).await?
+                    } else {
+                        None
+                    };
+                }
+                result.push_str(&input_text[position..]);
+                result
+            }
+            _ => {
+                return Err(JsonError::new(
+                    "T0410",
+                    "Argument 2 of function replace must be string or function",
+                ))
+            }
+        };
 
     Ok(JsonValue::String(output))
 }
 
-pub fn join_function(values: JsonValue, separator: JsonValue) -> std::result::Result<JsonValue, JsonError> {
+pub fn join_function(
+    values: JsonValue,
+    separator: JsonValue,
+) -> std::result::Result<JsonValue, JsonError> {
     if matches!(values, JsonValue::Undefined) {
         return Ok(JsonValue::Undefined);
     }
     let sep = match separator {
         JsonValue::Undefined => String::new(),
         JsonValue::String(text) => text,
-        _ => return Err(JsonError::new("T0410", "Argument 2 of function join must be string")),
+        _ => {
+            return Err(JsonError::new(
+                "T0410",
+                "Argument 2 of function join must be string",
+            ))
+        }
     };
 
     let array = match values {
