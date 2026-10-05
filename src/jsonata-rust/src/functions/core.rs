@@ -577,34 +577,27 @@ pub async fn fold_left(
         ));
     }
 
-    let mut index;
-    let mut accumulator;
+    let container = (arity >= 4).then(|| JsonValue::Array(array.clone()));
+    let mut elements = array.elements.into_iter().enumerate();
+    let mut accumulator = match init {
+        JsonValue::Undefined => match elements.next() {
+            Some((_, first)) => first,
+            None => return Ok(JsonValue::Undefined),
+        },
+        value => value,
+    };
 
-    if matches!(init, JsonValue::Undefined) {
-        if array.elements.is_empty() {
-            return Ok(JsonValue::Undefined);
-        }
-        accumulator = array.elements[0].clone();
-        index = 1;
-    } else {
-        accumulator = init;
-        index = 0;
-    }
-
-    let container = JsonValue::Array(array.clone());
-
-    while index < array.elements.len() {
-        let mut args = Vec::new();
-        args.push(accumulator.clone());
-        args.push(array.elements[index].clone());
+    for (index, element) in elements {
+        let mut args = Vec::with_capacity(arity.min(4));
+        args.push(accumulator);
+        args.push(element);
         if arity >= 3 {
             args.push(JsonValue::Number(index as f64));
         }
-        if arity >= 4 {
+        if let Some(container) = &container {
             args.push(container.clone());
         }
         accumulator = callable.call_forced(ctx.clone(), args).await?;
-        index += 1;
     }
 
     Ok(accumulator)

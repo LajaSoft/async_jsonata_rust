@@ -39,7 +39,14 @@ fn load_datasets(root: &Path) -> HashMap<String, Value> {
 enum Expectation {
     Result(Value),
     Undefined,
-    Code(String),
+    Code(String, Option<String>),
+}
+
+impl Expectation {
+    fn matches_error(&self, error: &async_jsonata_rust::Error) -> bool {
+        matches!(self, Self::Code(code, message)
+            if code == error.code() && message.as_ref().map_or(true, |m| m == error.message()))
+    }
 }
 
 struct Case {
@@ -81,13 +88,16 @@ fn parse_case(spec: &Value, group_dir: &Path, datasets: &HashMap<String, Value>)
     } else if let Some(result) = spec.get("result") {
         Expectation::Result(result.clone())
     } else if let Some(code) = spec.get("code").and_then(Value::as_str) {
-        Expectation::Code(code.to_string())
+        Expectation::Code(code.to_string(), None)
     } else if let Some(err) = spec.get("error").and_then(Value::as_object) {
         Expectation::Code(
             err.get("code")
                 .and_then(Value::as_str)
                 .unwrap_or("")
                 .to_string(),
+            err.get("message")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
         )
     } else {
         Expectation::Undefined
@@ -123,7 +133,10 @@ fn load_group_cases(group_dir: &Path, datasets: &HashMap<String, Value>) -> Vec<
                 // Surface the skip through the standard test-framework channel
                 // (visible under `--nocapture` / on failure) rather than a
                 // `/dev/tty` write. libtest has no dedicated warning API.
-                eprintln!("warning: skipping known-incompatible fixture {}", path.display());
+                eprintln!(
+                    "warning: skipping known-incompatible fixture {}",
+                    path.display()
+                );
                 continue;
             }
             Err(error) => panic!("invalid suite fixture {}: {error}", path.display()),
@@ -222,14 +235,14 @@ fn case_passes(case: &Case) -> bool {
     let parsed = match evaluator.parse(case.expr.clone()) {
         Ok(p) => p,
         Err(e) => {
-            return matches!(&case.expected, Expectation::Code(c) if *c == e.code());
+            return case.expected.matches_error(&e);
         }
     };
 
     let result = evaluator.evaluate_with_bindings(&parsed, &input, &bindings);
     match (&case.expected, result) {
-        (Expectation::Code(expected), Err(e)) => e.code() == expected,
-        (Expectation::Code(_), Ok(_)) => false,
+        (Expectation::Code(_, _), Err(e)) => case.expected.matches_error(&e),
+        (Expectation::Code(_, _), Ok(_)) => false,
         (_, Err(_)) => false,
         (Expectation::Undefined, Ok(v)) => v.to_serde_json().is_none(),
         (Expectation::Result(expected), Ok(v)) => match v.to_serde_json() {

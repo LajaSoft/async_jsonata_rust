@@ -87,3 +87,30 @@ its original license (`src/jsonata/LICENSE`).
 
 - [JSONata](https://jsonata.org/) — the original language, specification, and
   test suite, maintained by JSONata Limited.
+
+## Rust vs JavaScript benchmark
+
+```bash
+./benchmarks/run.sh
+```
+
+Runs the complete bundled official suite against the local Rust release build
+and the official npm `jsonata` implementation, entirely in Docker Compose.
+The script builds both container images. The HTML report is written to
+`benchmarks/results/report.html`; raw measurements and environment versions are
+in `benchmarks/results/results.json`.
+
+Each measurement includes parsing and evaluation, with prepared input/bindings,
+5 warmup iterations and 5 timed batches. Batch size adapts to a 10 ms target
+using the slower engine (3–10,000 repetitions). Every comparable test receives
+equal weight in the arithmetic mean and median of per-test JS/Rust ratios,
+absolute differences, and percentage improvements. Expected errors are checked
+by code and by message when supplied. Failed expectations, worker timeouts and unsupported lone UTF-16
+surrogates remain visible in the report but do not affect aggregate statistics.
+Fixture `depth`/`timelimit` controls are not enforced; requests have external
+process timeouts. The report includes a searchable, sortable row for every case.
+
+Benchmark dependencies: Node 26, official `jsonata` 2.2.2 pinned in `package-lock.json`,
+and the existing Rust crate dependencies from `Cargo.lock`. Actual versions are
+recorded in each report. JSONata is only a benchmark reference, not a runtime
+fallback.

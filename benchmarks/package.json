@@ -1,0 +1,13 @@
+{
+  "name": "benchmark",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Official JSONata suite comparison against the Rust engine",
+  "scripts": {
+    "test": "node /workspace/benchmarks/run.cjs --self-test",
+    "benchmark": "node /workspace/benchmarks/run.cjs"
+  },
+  "dependencies": {
+    "jsonata": "2.2.2"
+  }
+}

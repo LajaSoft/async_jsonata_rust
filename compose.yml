@@ -24,3 +24,10 @@ services:
     build:
       context: ./examples-app
       dockerfile: Dockerfile
+
+  benchmark-js:
+    build:
+      context: ./benchmarks
+    working_dir: /workspace
+    volumes:
+      - .:/workspace

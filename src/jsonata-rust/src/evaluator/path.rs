@@ -6,11 +6,11 @@ use serde_json::Value;
 
 use crate::error::Error;
 use crate::functions::core;
-use crate::types::{JsonArray, JsonFunction, JsonObject, JsonValue};
+use crate::types::{JsonArray, JsonObject, JsonValue};
 
 use super::ops::{compare_sort_values, from_sequence, is_truthy, to_sequence};
 use super::value::upsert_object_property;
-use super::{eval, Bindings};
+use super::{eval, Bindings, Functions};
 
 /// A tuple in a tuple-stream: the current value (`@`) plus a map of ancestor
 /// bindings keyed by parent-slot label (e.g. `!0`). Mirrors the object tuples
@@ -39,7 +39,7 @@ pub(super) fn eval_path<'a>(
     node: &'a Value,
     input: &'a JsonValue,
     focus: &'a JsonValue,
-    functions: &'a HashMap<String, JsonFunction>,
+    functions: &'a Functions,
     bindings: &'a Bindings,
 ) -> BoxFuture<'a, Result<JsonValue, Error>> {
     Box::pin(async move {
@@ -195,7 +195,7 @@ fn eval_tuple_step<'a>(
     input: &'a JsonValue,
     current: &'a JsonValue,
     in_tuples: &'a [Tuple],
-    functions: &'a HashMap<String, JsonFunction>,
+    functions: &'a Functions,
     bindings: &'a Bindings,
 ) -> BoxFuture<'a, Result<Vec<Tuple>, Error>> {
     Box::pin(async move {
@@ -358,7 +358,7 @@ fn apply_tuple_stage<'a>(
     stage: &'a Value,
     input: &'a JsonValue,
     tuples: Vec<Tuple>,
-    functions: &'a HashMap<String, JsonFunction>,
+    functions: &'a Functions,
     bindings: &'a Bindings,
 ) -> BoxFuture<'a, Result<Vec<Tuple>, Error>> {
     Box::pin(async move {
@@ -437,7 +437,7 @@ fn eval_path_step<'a>(
     is_last: bool,
     input: &'a JsonValue,
     current: &'a JsonValue,
-    functions: &'a HashMap<String, JsonFunction>,
+    functions: &'a Functions,
     bindings: &'a Bindings,
 ) -> BoxFuture<'a, Result<JsonValue, Error>> {
     Box::pin(async move {
@@ -516,7 +516,7 @@ fn eval_step_expr<'a>(
     step_type: &'a str,
     input: &'a JsonValue,
     item: &'a JsonValue,
-    functions: &'a HashMap<String, JsonFunction>,
+    functions: &'a Functions,
     bindings: &'a Bindings,
 ) -> BoxFuture<'a, Result<JsonValue, Error>> {
     Box::pin(async move {
@@ -545,7 +545,7 @@ fn apply_stage<'a>(
     stage: &'a Value,
     input: &'a JsonValue,
     current: &'a JsonValue,
-    functions: &'a HashMap<String, JsonFunction>,
+    functions: &'a Functions,
     bindings: &'a Bindings,
 ) -> BoxFuture<'a, Result<JsonValue, Error>> {
     Box::pin(async move {
@@ -577,7 +577,7 @@ pub(super) fn apply_predicate_expr<'a>(
     expr: &'a Value,
     input: &'a JsonValue,
     current: &'a JsonValue,
-    functions: &'a HashMap<String, JsonFunction>,
+    functions: &'a Functions,
     bindings: &'a Bindings,
 ) -> BoxFuture<'a, Result<JsonValue, Error>> {
     evaluate_filter(expr, input, current, functions, bindings)
@@ -592,7 +592,7 @@ fn evaluate_filter<'a>(
     expr: &'a Value,
     input: &'a JsonValue,
     current: &'a JsonValue,
-    functions: &'a HashMap<String, JsonFunction>,
+    functions: &'a Functions,
     bindings: &'a Bindings,
 ) -> BoxFuture<'a, Result<JsonValue, Error>> {
     Box::pin(async move {
@@ -674,7 +674,7 @@ fn eval_path_expr_step<'a>(
     step: &'a Value,
     input: &'a JsonValue,
     current: &'a JsonValue,
-    functions: &'a HashMap<String, JsonFunction>,
+    functions: &'a Functions,
     bindings: &'a Bindings,
     applyto_context: bool,
 ) -> BoxFuture<'a, Result<JsonValue, Error>> {
@@ -718,7 +718,7 @@ pub(super) fn apply_group_expression<'a>(
     group: &'a Value,
     input: &'a JsonValue,
     current: &'a JsonValue,
-    functions: &'a HashMap<String, JsonFunction>,
+    functions: &'a Functions,
     bindings: &'a Bindings,
 ) -> BoxFuture<'a, Result<JsonValue, Error>> {
     Box::pin(async move {
@@ -742,7 +742,7 @@ pub(super) fn eval_group_expression<'a>(
     input: &'a JsonValue,
     mut items: Vec<Tuple>,
     reduce: bool,
-    functions: &'a HashMap<String, JsonFunction>,
+    functions: &'a Functions,
     bindings: &'a Bindings,
 ) -> BoxFuture<'a, Result<JsonValue, Error>> {
     Box::pin(async move {
@@ -915,7 +915,7 @@ pub(super) fn apply_sort_step<'a>(
     step: &'a Value,
     input: &'a JsonValue,
     current: &'a JsonValue,
-    functions: &'a HashMap<String, JsonFunction>,
+    functions: &'a Functions,
     bindings: &'a Bindings,
 ) -> BoxFuture<'a, Result<JsonValue, Error>> {
     Box::pin(async move {
@@ -964,7 +964,7 @@ async fn compare_sort_terms(
     input: &JsonValue,
     left: &JsonValue,
     right: &JsonValue,
-    functions: &HashMap<String, JsonFunction>,
+    functions: &Functions,
     bindings: &Bindings,
 ) -> Result<Ordering, Error> {
     for term in terms {
@@ -1043,7 +1043,7 @@ fn sort_tuple_stream<'a>(
     step: &'a Value,
     input: &'a JsonValue,
     tuples: &'a [Tuple],
-    functions: &'a HashMap<String, JsonFunction>,
+    functions: &'a Functions,
     bindings: &'a Bindings,
 ) -> BoxFuture<'a, Result<Vec<Tuple>, Error>> {
     Box::pin(async move {
@@ -1082,7 +1082,7 @@ async fn compare_tuple_terms(
     input: &JsonValue,
     left: &Tuple,
     right: &Tuple,
-    functions: &HashMap<String, JsonFunction>,
+    functions: &Functions,
     bindings: &Bindings,
 ) -> Result<Ordering, Error> {
     let mut env_l = bindings.clone();
@@ -1182,4 +1182,3 @@ fn collect_descendants(value: &JsonValue, out: &mut Vec<JsonValue>) {
         other => out.push(other.clone()),
     }
 }
-

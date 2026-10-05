@@ -1,5 +1,8 @@
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::task::{Context, Poll};
+
+use futures::task::{waker, ArcWake, AtomicWaker};
 
 use serde_json::Value;
 
@@ -9,8 +12,7 @@ use crate::parser;
 use crate::registry;
 use crate::types::{Budget, JsonFunction, JsonValue};
 
-/// Initial stack size (bytes) for the thread that drives the sync evaluation
-/// facade.
+/// Initial stack size (bytes) for the worker used when sync evaluation suspends.
 ///
 /// The evaluator is `.await`-driven end to end: deeply recursive JSONata
 /// (recursive lambdas / higher-order functions) builds a correspondingly deep
@@ -22,8 +24,9 @@ use crate::types::{Budget, JsonFunction, JsonValue};
 /// the *base* stack for the worker thread — an ordinary 8 MiB, like a normal OS
 /// thread — and deep recursion allocates further segments as needed, bounded by
 /// the non-tail recursion guard rather than by a fixed stack size. Callers can
-/// still tune the base per evaluator. This only affects the synchronous facade —
-/// `evaluate_async` uses the caller's executor (which grows the same way).
+/// still tune the base per evaluator. Ready futures complete on the caller's
+/// stack with the same growth protection. `evaluate_async` uses the caller's
+/// executor (which grows the same way).
 pub const DEFAULT_SYNC_STACK_SIZE: usize = 8 * 1024 * 1024;
 
 /// Default red zone (bytes) for on-demand native-stack growth: the evaluator
@@ -59,7 +62,7 @@ pub const DEFAULT_MAX_TAIL_CALL_STEPS: usize = 100_000;
 /// when the expression is trusted to terminate.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct EvaluatorOptions {
-    /// Initial OS thread stack size for the synchronous evaluation facade.
+    /// Initial OS thread stack size when synchronous evaluation suspends.
     /// Ignored by the async methods (which use the caller's executor).
     pub sync_stack_size: usize,
     /// Grow the native stack when fewer than this many bytes remain.
@@ -95,19 +98,53 @@ impl EvaluatorOptions {
     }
 }
 
-/// Drives `future` to completion on a dedicated worker thread, returning its
-/// result. Uses `std::thread::scope` so the future may borrow non-`'static`
-/// data (the expression AST, input document and bindings), and so a sync call
-/// made from inside an async runtime does not block that runtime's own thread.
-/// The worker starts with `stack_size` bytes and grows on demand during polling.
-fn block_on_worker<F>(future: F, stack_size: usize) -> Result<JsonValue, Error>
+/// Keeps one stable waker across the first poll and a possible thread handoff.
+/// A callable may retain the first poll's waker; forwarding its notifications
+/// avoids losing wakeups when the worker installs its executor's waker.
+struct SyncWake {
+    worker: AtomicWaker,
+}
+
+impl ArcWake for SyncWake {
+    fn wake_by_ref(arc_self: &Arc<Self>) {
+        arc_self.worker.wake();
+    }
+}
+
+/// Polls once on the caller: builtins and ready callables complete without an
+/// OS thread or nested executor. A suspended future continues on a scoped
+/// worker with the same waker and its existing state, never restarting work.
+/// Stack growth also wraps the root poll: constructing the first recursive
+/// evaluator future can need more stack before reaching a `GrowStack` node.
+fn block_on_worker<F>(future: F, options: EvaluatorOptions) -> Result<JsonValue, Error>
 where
     F: std::future::Future<Output = Result<JsonValue, Error>> + Send,
 {
+    let wake = Arc::new(SyncWake {
+        worker: AtomicWaker::new(),
+    });
+    let stable_waker = waker(Arc::clone(&wake));
+    let mut future = std::pin::pin!(future);
+    let mut poll = || {
+        stacker::maybe_grow(options.stack_red_zone, options.stack_grow_size, || {
+            future
+                .as_mut()
+                .poll(&mut Context::from_waker(&stable_waker))
+        })
+    };
+    if let Poll::Ready(result) = poll() {
+        return result;
+    }
+
     std::thread::scope(|scope| {
         std::thread::Builder::new()
-            .stack_size(stack_size)
-            .spawn_scoped(scope, || futures::executor::block_on(future))
+            .stack_size(options.sync_stack_size)
+            .spawn_scoped(scope, move || {
+                futures::executor::block_on(futures::future::poll_fn(|cx| {
+                    wake.worker.register(cx.waker());
+                    poll()
+                }))
+            })
             .map_err(|error| {
                 Error::new(
                     "U1002",
@@ -115,12 +152,7 @@ where
                 )
             })?
             .join()
-            .unwrap_or_else(|_| {
-                Err(Error::new(
-                    "U1001",
-                    "Stack overflow error: non-terminating recursive function call",
-                ))
-            })
+            .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
     })
 }
 
@@ -249,7 +281,7 @@ impl Parser {
 /// ```
 #[derive(Clone, Default)]
 pub struct FunctionRegistry {
-    functions: HashMap<String, JsonFunction>,
+    functions: Arc<HashMap<String, JsonFunction>>,
 }
 
 impl FunctionRegistry {
@@ -262,7 +294,7 @@ impl FunctionRegistry {
     /// ```
     pub fn new() -> Self {
         Self {
-            functions: HashMap::new(),
+            functions: Arc::new(HashMap::new()),
         }
     }
 
@@ -275,7 +307,7 @@ impl FunctionRegistry {
     /// ```
     pub fn with_builtins() -> Self {
         Self {
-            functions: registry::create_builtin_registry(),
+            functions: Arc::new(registry::create_builtin_registry()),
         }
     }
 
@@ -302,7 +334,7 @@ impl FunctionRegistry {
     /// assert!(registry.contains("id"));
     /// ```
     pub fn insert(&mut self, name: impl Into<String>, function: JsonFunction) {
-        self.functions.insert(name.into(), function);
+        Arc::make_mut(&mut self.functions).insert(name.into(), function);
     }
 
     /// Gets function by name.
@@ -360,6 +392,10 @@ impl FunctionRegistry {
         &self.functions
     }
 
+    pub(crate) fn as_shared_map(&self) -> &Arc<HashMap<String, JsonFunction>> {
+        &self.functions
+    }
+
     /// Consumes wrapper and returns inner map.
     ///
     /// # Examples
@@ -369,7 +405,7 @@ impl FunctionRegistry {
     /// assert!(map.contains_key("abs"));
     /// ```
     pub fn into_inner(self) -> HashMap<String, JsonFunction> {
-        self.functions
+        Arc::unwrap_or_clone(self.functions)
     }
 }
 
@@ -424,8 +460,8 @@ impl Evaluator {
         Self::new(FunctionRegistry::with_builtins())
     }
 
-    /// Sets the initial OS thread stack size used by synchronous evaluation
-    /// methods.
+    /// Sets the initial OS thread stack size used when synchronous evaluation
+    /// suspends. Futures ready on the first poll complete on the caller thread.
     ///
     /// The default is [`DEFAULT_SYNC_STACK_SIZE`]. This is only the *base* stack:
     /// the evaluator grows the native stack on demand while polling, so deep
@@ -523,10 +559,7 @@ impl Evaluator {
     /// # Ok::<(), async_jsonata_rust::Error>(())
     /// ```
     pub fn evaluate(&self, expression: &Expression, input: &JsonValue) -> Result<JsonValue, Error> {
-        block_on_worker(
-            self.evaluate_async(expression, input),
-            self.options.sync_stack_size,
-        )
+        block_on_worker(self.evaluate_async(expression, input), self.options)
     }
 
     /// Asynchronously evaluates a parsed expression against input JSON.
@@ -534,8 +567,8 @@ impl Evaluator {
     /// This is the genuinely async entry point: the whole expression tree is
     /// driven with `.await`, so user-supplied async callables (e.g. functions
     /// registered in the [`FunctionRegistry`]) are awaited cooperatively rather
-    /// than blocked on. The sync [`Evaluator::evaluate`] is a thin wrapper that
-    /// drives this future to completion with `block_on`.
+    /// than blocked on. The sync [`Evaluator::evaluate`] polls this future on
+    /// the caller and uses a `block_on` worker only if the future suspends.
     ///
     /// # Examples
     /// ```rust
@@ -555,7 +588,7 @@ impl Evaluator {
         evaluator::evaluate_expression_async(
             expression.ast(),
             input,
-            self.functions.as_map(),
+            self.functions.as_shared_map(),
             self.options.make_budget(),
         )
         .await
@@ -590,7 +623,7 @@ impl Evaluator {
     ) -> Result<JsonValue, Error> {
         block_on_worker(
             self.evaluate_with_bindings_async(expression, input, bindings),
-            self.options.sync_stack_size,
+            self.options,
         )
     }
 
@@ -623,7 +656,7 @@ impl Evaluator {
         evaluator::evaluate_expression_with_bindings_async(
             expression.ast(),
             input,
-            self.functions.as_map(),
+            self.functions.as_shared_map(),
             bindings,
             self.options.make_budget(),
         )

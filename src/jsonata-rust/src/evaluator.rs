@@ -14,6 +14,8 @@ use crate::error::Error;
 use crate::functions::core;
 use crate::types::{Budget, JsonArray, JsonFunction, JsonValue};
 
+pub(crate) type Functions = Arc<HashMap<String, JsonFunction>>;
+
 mod callable;
 mod expressions;
 mod lambda;
@@ -85,7 +87,7 @@ fn monotonic_eval_millis() -> i64 {
 pub(crate) async fn evaluate_expression_async(
     ast: &Value,
     input: &JsonValue,
-    functions: &HashMap<String, JsonFunction>,
+    functions: &Functions,
     budget: Arc<Budget>,
 ) -> Result<JsonValue, Error> {
     let empty = HashMap::new();
@@ -95,7 +97,7 @@ pub(crate) async fn evaluate_expression_async(
 pub(crate) async fn evaluate_expression_with_bindings_async(
     ast: &Value,
     input: &JsonValue,
-    functions: &HashMap<String, JsonFunction>,
+    functions: &Functions,
     bindings: &HashMap<String, JsonValue>,
     budget: Arc<Budget>,
 ) -> Result<JsonValue, Error> {
@@ -165,7 +167,7 @@ pub(super) fn eval<'a>(
     node: &'a Value,
     input: &'a JsonValue,
     focus: &'a JsonValue,
-    functions: &'a HashMap<String, JsonFunction>,
+    functions: &'a Functions,
     bindings: &'a Bindings,
 ) -> BoxFuture<'a, Result<JsonValue, Error>> {
     let red_zone = bindings.budget().stack_red_zone();

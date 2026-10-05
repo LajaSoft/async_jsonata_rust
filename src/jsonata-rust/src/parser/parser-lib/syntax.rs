@@ -1,5 +1,3 @@
-use std::collections::HashMap;
-
 use serde_json::{json, Value};
 
 use super::super::tokenizer::TokenValue;
@@ -15,43 +13,19 @@ pub(crate) fn token_value_to_json(value: &TokenValue) -> Value {
     }
 }
 
-pub(crate) fn operator_table() -> HashMap<String, u32> {
-    let mut map = HashMap::new();
-    map.insert(".".to_string(), 75);
-    map.insert("[".to_string(), 80);
-    map.insert("]".to_string(), 0);
-    map.insert("{".to_string(), 70);
-    map.insert("}".to_string(), 0);
-    map.insert("(".to_string(), 80);
-    map.insert(")".to_string(), 0);
-    map.insert(",".to_string(), 0);
-    map.insert("@".to_string(), 80);
-    map.insert("#".to_string(), 80);
-    map.insert(";".to_string(), 0);
-    map.insert(":".to_string(), 0);
-    map.insert("?".to_string(), 20);
-    map.insert("+".to_string(), 50);
-    map.insert("-".to_string(), 50);
-    map.insert("*".to_string(), 60);
-    map.insert("/".to_string(), 60);
-    map.insert("%".to_string(), 60);
-    map.insert("|".to_string(), 0);
-    map.insert("=".to_string(), 40);
-    map.insert("<".to_string(), 40);
-    map.insert(">".to_string(), 40);
-    map.insert("^".to_string(), 40);
-    map.insert("**".to_string(), 60);
-    map.insert("..".to_string(), 0);
-    map.insert(":=".to_string(), 10);
-    map.insert("!=".to_string(), 40);
-    map.insert("<=".to_string(), 40);
-    map.insert(">=".to_string(), 40);
-    map.insert("~>".to_string(), 40);
-    map.insert("?:".to_string(), 40);
-    map.insert("??".to_string(), 40);
-    map.insert("and".to_string(), 30);
-    map.insert("or".to_string(), 25);
-    map.insert("in".to_string(), 40);
-    map.insert("&".to_string(), 50);
-    map
+/// Fixed language precedence needs neither allocation nor per-parser state.
+pub(crate) fn operator_binding_power(id: &str) -> u32 {
+    match id {
+        "." => 75,
+        "[" | "(" | "@" | "#" => 80,
+        "{" => 70,
+        "?" => 20,
+        "+" | "-" | "&" => 50,
+        "*" | "/" | "%" | "**" => 60,
+        "=" | "<" | ">" | "^" | "!=" | "<=" | ">=" | "~>" | "?:" | "??" | "in" => 40,
+        ":=" => 10,
+        "and" => 30,
+        "or" => 25,
+        _ => 0,
+    }
 }

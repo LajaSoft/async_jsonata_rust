@@ -1,20 +1,19 @@
 use std::cmp::Ordering;
-use std::collections::HashMap;
 
 use futures::future::BoxFuture;
 use serde_json::Value;
 
 use crate::error::Error;
 use crate::functions::core;
-use crate::types::{JsonArray, JsonFunction, JsonObject, JsonValue};
+use crate::types::{JsonArray, JsonObject, JsonValue};
 
-use super::{eval, Bindings};
+use super::{eval, Bindings, Functions};
 
 pub(super) fn eval_binary<'a>(
     node: &'a Value,
     input: &'a JsonValue,
     focus: &'a JsonValue,
-    functions: &'a HashMap<String, JsonFunction>,
+    functions: &'a Functions,
     bindings: &'a Bindings,
 ) -> BoxFuture<'a, Result<JsonValue, Error>> {
     Box::pin(async move {

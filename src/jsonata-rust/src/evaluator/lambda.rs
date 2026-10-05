@@ -8,18 +8,18 @@ use serde_json::Value;
 use crate::error::Error;
 use crate::types::{Budget, FunctionContext, JsonCallable, JsonError, JsonFunction, JsonValue};
 
-use super::{eval, Bindings};
+use super::{eval, Bindings, Functions};
 
 #[derive(Clone)]
 struct LambdaCallable {
-    arg_names: Vec<String>,
-    body: Value,
+    arg_names: Arc<[String]>,
+    body: Arc<Value>,
     is_thunk: bool,
     recursive_name: Option<String>,
-    signature: Option<super::signature::Signature>,
-    captured_input: JsonValue,
-    captured_focus: JsonValue,
-    captured_bindings: Bindings,
+    signature: Option<Arc<super::signature::Signature>>,
+    captured_input: Arc<JsonValue>,
+    captured_focus: Arc<JsonValue>,
+    captured_bindings: Arc<Bindings>,
     /// The built-in function registry. It is immutable for the whole evaluation,
     /// so it is shared via `Arc` rather than deep-cloned (≈60 `String` keys) on
     /// every call — which matters for hot lambda loops and deep tail recursion.
@@ -41,6 +41,7 @@ struct LambdaCallable {
 /// distinct code string at most once, so total allocation stays bounded.
 fn error_to_json_error(err: Error) -> JsonError {
     JsonError::new(intern_code(err.code()), err.message().to_owned())
+        .with_location(err.position(), err.token().cloned())
 }
 
 fn intern_code(code: &str) -> &'static str {
@@ -107,11 +108,12 @@ impl JsonCallable for LambdaCallable {
         // context value is taken from the current focus, matching the reference
         // engine's `validateArguments(signature, args, input)`.
         let args = if let Some(signature) = &self.signature {
-            let context = ctx
-                .focus()
-                .map(|focus| focus.input.clone())
-                .unwrap_or_else(|| self.captured_focus.clone());
-            match signature.validate(args, &context) {
+            let focus = ctx.focus();
+            let context = focus
+                .as_ref()
+                .map(|focus| &focus.input)
+                .unwrap_or(self.captured_focus.as_ref());
+            match signature.validate(args, context) {
                 Ok(validated) => validated,
                 Err(err) => return Box::pin(async move { Err(err) }),
             }
@@ -119,7 +121,7 @@ impl JsonCallable for LambdaCallable {
             args
         };
 
-        let mut call_bindings = self.captured_bindings.clone();
+        let mut call_bindings = self.captured_bindings.as_ref().clone();
         // Overlay the shared let-rec frame so sibling functions defined later in
         // the same block become visible (mutual recursion / forward reference).
         if let Some(frame) = &self.shared_frame {
@@ -134,8 +136,9 @@ impl JsonCallable for LambdaCallable {
             call_bindings.insert(name.clone(), self_value.clone());
             call_bindings.insert(format!("${name}"), self_value);
         }
-        for (index, name) in self.arg_names.iter().enumerate() {
-            let value = args.get(index).cloned().unwrap_or(JsonValue::Undefined);
+        let mut args = args.into_iter();
+        for name in self.arg_names.iter() {
+            let value = args.next().unwrap_or(JsonValue::Undefined);
             call_bindings.insert(name.clone(), value.clone());
             call_bindings.insert(format!("${name}"), value);
         }
@@ -189,7 +192,7 @@ pub(super) fn eval_lambda(
     node: &Value,
     input: &JsonValue,
     focus: &JsonValue,
-    functions: &HashMap<String, JsonFunction>,
+    functions: &Functions,
     bindings: &Bindings,
 ) -> Result<JsonValue, Error> {
     let arguments = node
@@ -211,18 +214,19 @@ pub(super) fn eval_lambda(
     let signature = node
         .get("signature")
         .and_then(Value::as_str)
-        .and_then(super::signature::Signature::parse);
+        .and_then(super::signature::Signature::parse)
+        .map(Arc::new);
 
     let callable = LambdaCallable {
-        arg_names,
-        body,
+        arg_names: arg_names.into(),
+        body: Arc::new(body),
         is_thunk: node.get("thunk").and_then(Value::as_bool).unwrap_or(false),
         recursive_name: None,
         signature,
-        captured_input: input.clone(),
-        captured_focus: focus.clone(),
-        captured_bindings: bindings.clone(),
-        functions: Arc::new(functions.clone()),
+        captured_input: Arc::new(input.clone()),
+        captured_focus: Arc::new(focus.clone()),
+        captured_bindings: Arc::new(bindings.clone()),
+        functions: Arc::clone(functions),
         shared_frame: None,
     };
 

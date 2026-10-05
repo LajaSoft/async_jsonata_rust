@@ -293,7 +293,7 @@ impl JsonFunction {
         let this = self.clone();
         // The focus to drive thunks with; thunks capture their own focus, so this
         // only feeds signature/context validation, which thunks do not use.
-        let focus = ctx.focus().map(|handle| handle.input.clone());
+        let thunk_ctx = ctx.clone();
         // Enforce the current evaluation's (configurable) tail-step limit when a
         // budget is present; fall back to the compiled-in default only for
         // callables invoked outside an evaluation. `None` disables the backstop.
@@ -307,7 +307,9 @@ impl JsonFunction {
             let mut steps = 0usize;
             loop {
                 let thunk = match &value {
-                    JsonValue::Function(function) if function.callable.is_thunk() => function.clone(),
+                    JsonValue::Function(function) if function.callable.is_thunk() => {
+                        function.clone()
+                    }
                     _ => return Ok(value),
                 };
                 if let Some(max) = max_tail_call_steps {
@@ -318,12 +320,7 @@ impl JsonFunction {
                         ));
                     }
                 }
-                let thunk_ctx = match &focus {
-                    Some(input) => FunctionContext::with_focus(JsonataFocus::new(input.clone())),
-                    None => FunctionContext::empty(),
-                }
-                .with_budget(budget.clone());
-                value = thunk.call(thunk_ctx, Vec::new()).await?;
+                value = thunk.call(thunk_ctx.clone(), Vec::new()).await?;
                 steps += 1;
             }
         })
@@ -551,6 +548,8 @@ impl Budget {
 pub struct JsonError {
     pub code: &'static str,
     pub message: String,
+    pub position: Option<usize>,
+    pub token: Option<Value>,
 }
 
 impl JsonError {
@@ -558,7 +557,16 @@ impl JsonError {
         Self {
             code,
             message: message.into(),
+            position: None,
+            token: None,
         }
+    }
+
+    /// Attaches source metadata without changing the user-facing message.
+    pub fn with_location(mut self, position: Option<usize>, token: Option<Value>) -> Self {
+        self.position = self.position.or(position);
+        self.token = self.token.or(token);
+        self
     }
 }
 

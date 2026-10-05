@@ -1,12 +1,10 @@
-use std::collections::HashMap;
-
 use serde_json::{json, Map, Value};
 
 use super::ast::AstNode;
 use super::error::ParserError;
 use super::parser_lib::postprocess::{annotate_parent_references, expr_position, process_ast};
 use super::parser_lib::signature::validate_signature_definition;
-use super::parser_lib::syntax::{operator_table, token_value_to_json};
+use super::parser_lib::syntax::{operator_binding_power, token_value_to_json};
 use super::tokenizer::{TokenKind, Tokenizer};
 
 #[derive(Debug, Clone)]
@@ -20,7 +18,6 @@ struct TokenData {
 pub struct Parser<'a> {
     source: &'a str,
     tokenizer: Tokenizer<'a>,
-    operators: HashMap<String, u32>,
     current: Option<TokenData>,
     recover: bool,
     pub errors: Vec<Value>,
@@ -55,7 +52,6 @@ impl<'a> Parser<'a> {
         let mut parser = Self {
             source,
             tokenizer: Tokenizer::new(source),
-            operators: operator_table(),
             current: None,
             recover,
             errors: Vec::new(),
@@ -256,7 +252,7 @@ impl<'a> Parser<'a> {
     }
 
     fn binding_power(&self, id: &str) -> u32 {
-        self.operators.get(id).copied().unwrap_or(0)
+        operator_binding_power(id)
     }
 
     fn mark_keep_array_in_value(value: &mut Value) {

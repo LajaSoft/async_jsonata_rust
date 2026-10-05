@@ -1,4 +1,3 @@
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use futures::future::BoxFuture;
@@ -12,7 +11,7 @@ use crate::types::{
 };
 
 use super::transform::eval_transform_apply;
-use super::{eval, Bindings};
+use super::{eval, Bindings, Functions};
 
 const CUSTOM_REGEX_FACTORY_BINDING: &str = "__jsonata_regex_engine_factory";
 
@@ -20,7 +19,7 @@ pub(super) fn eval_variable(
     node: &Value,
     input: &JsonValue,
     focus: &JsonValue,
-    functions: &HashMap<String, JsonFunction>,
+    functions: &Functions,
     bindings: &Bindings,
 ) -> Result<JsonValue, Error> {
     let raw = node
@@ -281,7 +280,7 @@ pub(super) fn eval_function<'a>(
     node: &'a Value,
     input: &'a JsonValue,
     focus: &'a JsonValue,
-    functions: &'a HashMap<String, JsonFunction>,
+    functions: &'a Functions,
     bindings: &'a Bindings,
 ) -> BoxFuture<'a, Result<JsonValue, Error>> {
     eval_function_internal(node, input, focus, functions, bindings, None, true)
@@ -291,7 +290,7 @@ pub(super) fn eval_tail_call<'a>(
     node: &'a Value,
     input: &'a JsonValue,
     focus: &'a JsonValue,
-    functions: &'a HashMap<String, JsonFunction>,
+    functions: &'a Functions,
     bindings: &'a Bindings,
 ) -> BoxFuture<'a, Result<JsonValue, Error>> {
     eval_function_internal(node, input, focus, functions, bindings, None, false)
@@ -301,7 +300,7 @@ pub(super) fn eval_function_with_applyto<'a>(
     node: &'a Value,
     input: &'a JsonValue,
     focus: &'a JsonValue,
-    functions: &'a HashMap<String, JsonFunction>,
+    functions: &'a Functions,
     bindings: &'a Bindings,
     applyto: &'a JsonValue,
 ) -> BoxFuture<'a, Result<JsonValue, Error>> {
@@ -312,7 +311,7 @@ fn eval_function_internal<'a>(
     node: &'a Value,
     input: &'a JsonValue,
     focus: &'a JsonValue,
-    functions: &'a HashMap<String, JsonFunction>,
+    functions: &'a Functions,
     bindings: &'a Bindings,
     applyto: Option<&'a JsonValue>,
     drive_thunks: bool,
@@ -393,16 +392,8 @@ fn eval_function_internal<'a>(
         if let Some(context_value) = applyto {
             args.insert(0, context_value.clone());
         }
-        let validated = signature.validate(args, focus).map_err(|err| {
-            let mut details = err.message.clone();
-            if let Some(position) = node.get("position").and_then(Value::as_i64) {
-                details.push_str(format!(";position:{position}").as_str());
-            }
-            if let Some(token) = procedure.get("value").and_then(Value::as_str) {
-                details.push_str(format!(";token:{token}").as_str());
-            }
-            Error::new(err.code, details)
-        })?;
+        let validated = signature.validate(args, focus)
+            .map_err(|err| decorate_call_error(err, node, procedure))?;
         let ctx = FunctionContext::with_focus(JsonataFocus::new(focus.clone()))
             .with_budget(Some(bindings.budget().clone()));
         return finish_call(callable, ctx, validated, node, procedure, drive_thunks).await;
@@ -425,14 +416,22 @@ fn eval_function_internal<'a>(
     })
 }
 
-/// Invokes a callable and decorates any error with the function's
-/// position/token, matching the reference engine.
-///
-/// When `drive_thunks` is true (an ordinary call site) the result is driven to a
-/// final value through the single tail-call trampoline
-/// ([`JsonFunction::call_forced`]). When false (an `eval_tail_call` step) the raw
-/// result — possibly itself a tail-call thunk — is returned so the *outer*
-/// trampoline can drive it, which is what keeps tail recursion iterative.
+/// Adds missing source metadata while preserving the original error message.
+fn decorate_call_error(err: crate::types::JsonError, node: &Value, procedure: &Value) -> Error {
+    let position = node
+        .get("position")
+        .and_then(Value::as_u64)
+        .map(|n| n as usize);
+    let token = procedure
+        .get("value")
+        .and_then(Value::as_str)
+        .or_else(|| procedure.get("token").and_then(Value::as_str))
+        .map(|token| Value::String(token.to_owned()));
+    Error::from(err).with_location(position, token)
+}
+
+/// Invokes a callable, driving tail thunks only at ordinary call sites.
+/// A tail step returns its thunk for the outer trampoline to drive iteratively.
 fn finish_call<'a>(
     callable: JsonFunction,
     ctx: FunctionContext,
@@ -449,20 +448,7 @@ fn finish_call<'a>(
     };
     match outcome {
         Ok(value) => Ok(value),
-        Err(err) => {
-            let mut details = err.message.clone();
-            if let Some(position) = node.get("position").and_then(Value::as_i64) {
-                details.push_str(format!(";position:{position}").as_str());
-            }
-            if let Some(token) = procedure
-                .get("value")
-                .and_then(Value::as_str)
-                .or_else(|| procedure.get("token").and_then(Value::as_str))
-            {
-                details.push_str(format!(";token:{token}").as_str());
-            }
-            Err(Error::new(err.code, details))
-        }
+        Err(err) => Err(decorate_call_error(err, node, procedure)),
     }
     })
 }
@@ -539,7 +525,7 @@ fn eval_eval<'a>(
     node: &'a Value,
     input: &'a JsonValue,
     focus: &'a JsonValue,
-    functions: &'a HashMap<String, JsonFunction>,
+    functions: &'a Functions,
     bindings: &'a Bindings,
     applyto: Option<&'a JsonValue>,
 ) -> BoxFuture<'a, Result<JsonValue, Error>> {
@@ -676,7 +662,7 @@ pub(super) fn resolve_callable<'a>(
     procedure: &'a Value,
     input: &'a JsonValue,
     focus: &'a JsonValue,
-    functions: &'a HashMap<String, JsonFunction>,
+    functions: &'a Functions,
     bindings: &'a Bindings,
 ) -> BoxFuture<'a, Result<JsonFunction, Error>> {
     Box::pin(async move {
@@ -760,7 +746,7 @@ pub(super) fn eval_apply<'a>(
     node: &'a Value,
     input: &'a JsonValue,
     focus: &'a JsonValue,
-    functions: &'a HashMap<String, JsonFunction>,
+    functions: &'a Functions,
     bindings: &'a Bindings,
 ) -> BoxFuture<'a, Result<JsonValue, Error>> {
     Box::pin(async move {
@@ -820,21 +806,13 @@ impl JsonCallable for ChainCallable {
     ) -> BoxFuture<'static, Result<JsonValue, crate::types::JsonError>> {
         let first = self.first.clone();
         let second = self.second.clone();
-        let budget = ctx.budget().cloned();
-        let focus = ctx
-            .focus()
-            .map(|focus| focus.input.clone())
-            .unwrap_or(JsonValue::Undefined);
         Box::pin(async move {
-            let first_ctx = FunctionContext::with_focus(JsonataFocus::new(focus.clone()))
-                .with_budget(budget.clone());
+            let first_ctx = ctx.clone();
             // Drive the first function's result to a value before feeding it to
             // the second; `second`'s own result is driven by whoever invoked the
             // chain (always through `call_forced`).
             let intermediate = first.call_forced(first_ctx, args).await?;
-            let second_ctx =
-                FunctionContext::with_focus(JsonataFocus::new(focus)).with_budget(budget);
-            second.call(second_ctx, vec![intermediate]).await
+            second.call(ctx, vec![intermediate]).await
         })
     }
 
@@ -851,7 +829,7 @@ pub(super) fn eval_partial<'a>(
     node: &'a Value,
     input: &'a JsonValue,
     focus: &'a JsonValue,
-    functions: &'a HashMap<String, JsonFunction>,
+    functions: &'a Functions,
     bindings: &'a Bindings,
 ) -> BoxFuture<'a, Result<JsonValue, Error>> {
     Box::pin(async move {

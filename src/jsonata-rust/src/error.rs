@@ -70,7 +70,13 @@ impl Error {
     /// assert_eq!(err.code(), "D3040");
     /// ```
     pub fn runtime(err: JsonError) -> Self {
-        Self::new(err.code, err.message)
+        Self::new(err.code, err.message).with_location(err.position, err.token)
+    }
+
+    pub(crate) fn with_location(mut self, position: Option<usize>, token: Option<Value>) -> Self {
+        self.position = self.position.or(position);
+        self.token = self.token.or(token);
+        self
     }
 
     /// Creates a not-implemented error for incomplete features.
@@ -107,12 +113,12 @@ impl Error {
         &self.message
     }
 
-    /// Returns parser position if known.
+    /// Returns source position if known.
     pub fn position(&self) -> Option<usize> {
         self.position
     }
 
-    /// Returns token payload if known.
+    /// Returns the parser token or runtime function identifier if known.
     pub fn token(&self) -> Option<&Value> {
         self.token.as_ref()
     }

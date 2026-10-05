@@ -1,20 +1,18 @@
-use std::collections::HashMap;
-
 use futures::future::BoxFuture;
 use serde_json::Value;
 
 use crate::error::Error;
-use crate::types::{FunctionContext, JsonArray, JsonFunction, JsonObject, JsonValue, JsonataFocus};
+use crate::types::{FunctionContext, JsonArray, JsonObject, JsonValue, JsonataFocus};
 
 use super::ops::{to_sequence, values_equal};
 use super::value::object_keys_from_value;
-use super::{eval, Bindings};
+use super::{eval, Bindings, Functions};
 
 pub(super) fn eval_transform_apply<'a>(
     transform: &'a Value,
     input: &'a JsonValue,
     base: &'a JsonValue,
-    functions: &'a HashMap<String, JsonFunction>,
+    functions: &'a Functions,
     bindings: &'a Bindings,
 ) -> BoxFuture<'a, Result<JsonValue, Error>> {
     Box::pin(async move {
