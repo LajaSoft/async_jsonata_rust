@@ -158,7 +158,7 @@ fn range_op(left: &JsonValue, right: &JsonValue) -> Result<JsonValue, Error> {
         return Err(Error::new("D2014", format!("Range too large;value:{size}")));
     }
     let mut current = start;
-    let mut out = Vec::new();
+    let mut out = Vec::with_capacity(size as usize);
     while current <= end {
         out.push(JsonValue::Number(current as f64));
         current += 1;

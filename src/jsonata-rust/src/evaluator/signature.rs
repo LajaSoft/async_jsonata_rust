@@ -64,6 +64,12 @@ fn find_closing_bracket(chars: &[char], start: usize, open: char, close: char) -
     position
 }
 
+fn take_argument(args: &mut [JsonValue], index: usize) -> JsonValue {
+    args.get_mut(index)
+        .map(|value| std::mem::replace(value, JsonValue::Undefined))
+        .unwrap_or(JsonValue::Undefined)
+}
+
 impl Signature {
     /// Compiles a signature string such as `<s-s:s>`. Returns `None` when the
     /// string is not a usable signature.
@@ -203,7 +209,7 @@ impl Signature {
     /// arguments, or a `JsonError` (T0410/T0411/T0412).
     pub(super) fn validate(
         &self,
-        args: Vec<JsonValue>,
+        mut args: Vec<JsonValue>,
         context: &JsonValue,
     ) -> Result<Vec<JsonValue>, JsonError> {
         let supplied_sig: String = args.iter().map(get_symbol).collect();
@@ -236,7 +242,7 @@ impl Signature {
                         ));
                     }
                 } else {
-                    validated.push(args.get(arg_index).cloned().unwrap_or(JsonValue::Undefined));
+                    validated.push(take_argument(&mut args, arg_index));
                     arg_index += 1;
                 }
             } else {
@@ -245,8 +251,7 @@ impl Signature {
                         if single == 'm' {
                             validated.push(JsonValue::Undefined);
                         } else {
-                            let mut arg =
-                                args.get(arg_index).cloned().unwrap_or(JsonValue::Undefined);
+                            let mut arg = take_argument(&mut args, arg_index);
                             let mut array_ok = true;
                             if let Some(subtype) = &param.subtype {
                                 let subtype_first = subtype.chars().next().unwrap_or('\0');
@@ -290,8 +295,7 @@ impl Signature {
                         }
                         arg_index += 1;
                     } else {
-                        validated
-                            .push(args.get(arg_index).cloned().unwrap_or(JsonValue::Undefined));
+                        validated.push(take_argument(&mut args, arg_index));
                         arg_index += 1;
                     }
                 }

@@ -16,10 +16,13 @@ use super::common::{
 pub(super) fn register(registry: &mut HashMap<String, JsonFunction>) {
     registry.insert(
         "abs".to_string(),
-        JsonFunction::new(Arc::new(BuiltinCallable::sync_fn(Some(1), |args| {
-            let num = json_value_to_number(&arg(args, 0));
-            Ok(number_to_json_value(math::abs(num)))
-        }))),
+        JsonFunction::new(Arc::new(BuiltinCallable::sync_fn_without_focus(
+            Some(1),
+            |args| {
+                let num = json_value_to_number(&arg(args, 0));
+                Ok(number_to_json_value(math::abs(num)))
+            },
+        ))),
     );
 
     registry.insert(
@@ -125,15 +128,20 @@ pub(super) fn register(registry: &mut HashMap<String, JsonFunction>) {
 
     registry.insert(
         "count".to_string(),
-        JsonFunction::new(Arc::new(BuiltinCallable::sync_fn(None, |args| {
-            if args.len() > 1 {
-                return Err(crate::types::JsonError::new(
-                    "T0410",
-                    "Argument 2 of function count does not match function signature",
-                ));
-            }
-            Ok(math::count_value(&arg(args, 0)))
-        }))),
+        JsonFunction::new(Arc::new(BuiltinCallable::sync_fn_without_focus(
+            None,
+            |args| {
+                if args.len() > 1 {
+                    return Err(crate::types::JsonError::new(
+                        "T0410",
+                        "Argument 2 of function count does not match function signature",
+                    ));
+                }
+                Ok(math::count_value(
+                    args.first().unwrap_or(&JsonValue::Undefined),
+                ))
+            },
+        ))),
     );
 
     registry.insert(

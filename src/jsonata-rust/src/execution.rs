@@ -22,6 +22,10 @@ pub(crate) enum Value {
 pub(crate) struct Object {
     fields: Vec<(String, Value)>,
     eval: Option<Result<Arc<Value>, ParserError>>,
+    datetime: Option<(
+        String,
+        Arc<Result<crate::functions::datetime::PreparedDateTime, crate::types::JsonError>>,
+    )>,
 }
 
 #[derive(Debug)]
@@ -150,10 +154,22 @@ impl Value {
                         (name, prepared)
                     })
                     .collect();
-                Self::Object(Object {
+                let mut result = Self::Object(Object {
                     fields,
                     eval: prepared_eval,
-                })
+                    datetime: None,
+                });
+                result.prepare_datetime(1);
+                if result.get("type").and_then(Self::as_str) == Some("apply") {
+                    if let Some(object) = result.as_object_mut() {
+                        if let Some((_, rhs)) =
+                            object.fields.iter_mut().find(|(key, _)| key == "rhs")
+                        {
+                            rhs.prepare_datetime(0);
+                        }
+                    }
+                }
+                result
             }
         }
     }
@@ -183,6 +199,48 @@ impl Value {
 
     pub(crate) fn get(&self, key: &str) -> Option<&Self> {
         self.as_object()?.get(key)
+    }
+    fn prepare_datetime(&mut self, index: usize) {
+        if self.get("type").and_then(Self::as_str) != Some("function")
+            || self
+                .get("procedure")
+                .and_then(|p| p.get("type"))
+                .and_then(Self::as_str)
+                != Some("variable")
+            || self
+                .get("procedure")
+                .and_then(|p| p.get("value"))
+                .and_then(Self::as_str)
+                != Some("toMillis")
+        {
+            return;
+        }
+        let Some(arg) = self
+            .get("arguments")
+            .and_then(Self::as_array)
+            .and_then(|a| a.get(index))
+        else {
+            return;
+        };
+        if arg.get("type").and_then(Self::as_str) != Some("string") {
+            return;
+        }
+        let Some(picture) = arg.get("value").and_then(Self::as_str) else {
+            return;
+        };
+        let picture = picture.to_owned();
+        let prepared = Arc::new(crate::functions::datetime::PreparedDateTime::new(&picture));
+        self.as_object_mut().unwrap().datetime = Some((picture, prepared));
+    }
+
+    pub(crate) fn prepared_datetime(
+        &self,
+    ) -> Option<(
+        &str,
+        &Result<crate::functions::datetime::PreparedDateTime, crate::types::JsonError>,
+    )> {
+        let (picture, prepared) = self.as_object()?.datetime.as_ref()?;
+        Some((picture, prepared.as_ref()))
     }
     pub(crate) fn as_object(&self) -> Option<&Object> {
         match self {
@@ -253,6 +311,27 @@ impl Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn date_masks_are_shared_by_ast_clones_without_changing_public_ast() {
+        for source in [
+            "$toMillis('2017-08-21', '[Y0001]-[M01]-[D01]')",
+            "'2017-08-21' ~> $toMillis('[Y0001]-[M01]-[D01]')",
+        ] {
+            let public = crate::parser::parse_expression(source, false).unwrap();
+            let value = Value::compile(public.clone());
+            assert_eq!(value.to_json(), public);
+            let call = value.get("rhs").unwrap_or(&value);
+            let cloned = call.clone();
+            let prepared = &call.as_object().unwrap().datetime.as_ref().unwrap().1;
+            let shared = &cloned.as_object().unwrap().datetime.as_ref().unwrap().1;
+            assert!(Arc::ptr_eq(prepared, shared));
+        }
+        let dynamic = Value::compile(
+            crate::parser::parse_expression("$toMillis($timestamp, $picture)", false).unwrap(),
+        );
+        assert!(dynamic.prepared_datetime().is_none());
+    }
 
     #[test]
     fn literal_eval_owns_prepared_program_dynamic_eval_does_not() {

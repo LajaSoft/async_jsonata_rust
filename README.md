@@ -56,6 +56,8 @@ lambdas, and a user-registered async `$discount` function.
 
 ## Development
 
+Planned work is tracked in [TODO.md](TODO.md).
+
 The dev container ships the Rust toolchain (the host toolchain is not used).
 
 ```bash

@@ -21,6 +21,46 @@ fn as_number(value: &JsonValue) -> Option<f64> {
     }
 }
 
+fn to_millis(args: &[JsonValue]) -> Result<JsonValue, JsonError> {
+    let Some(timestamp) = args.first().and_then(as_string) else {
+        return Ok(JsonValue::Undefined);
+    };
+    let Some(picture) = args.get(1).and_then(as_string) else {
+        return Ok(JsonValue::Number(datetime::to_millis_iso(timestamp)?));
+    };
+    datetime::parse_datetime(timestamp, picture)
+        .map(|value| value.map(JsonValue::Number).unwrap_or(JsonValue::Undefined))
+}
+
+pub(crate) fn call_prepared(
+    function: &JsonFunction,
+    args: &[JsonValue],
+    picture: &str,
+    prepared: &Result<datetime::PreparedDateTime, JsonError>,
+) -> Option<Result<JsonValue, JsonError>> {
+    let builtin = function
+        .as_callable()
+        .as_any()
+        .downcast_ref::<BuiltinCallable>()?;
+    if !std::ptr::fn_addr_eq(
+        builtin.handler,
+        to_millis as fn(&[JsonValue]) -> Result<JsonValue, JsonError>,
+    ) || args.get(1).and_then(as_string) != Some(picture)
+    {
+        return None;
+    }
+    let Some(timestamp) = args.first().and_then(as_string) else {
+        return Some(Ok(JsonValue::Undefined));
+    };
+    Some(
+        prepared
+            .as_ref()
+            .map_err(Clone::clone)
+            .and_then(|parser| parser.parse(timestamp))
+            .map(|value| value.map(JsonValue::Number).unwrap_or(JsonValue::Undefined)),
+    )
+}
+
 pub(super) fn register(registry: &mut HashMap<String, JsonFunction>) {
     registry.insert(
         "formatInteger".to_string(),
@@ -82,19 +122,6 @@ pub(super) fn register(registry: &mut HashMap<String, JsonFunction>) {
 
     registry.insert(
         "toMillis".to_string(),
-        JsonFunction::new(Arc::new(BuiltinCallable::sync_fn(Some(2), |args| {
-            let value = arg(args, 0);
-            let Some(timestamp) = as_string(&value).map(|s| s.to_string()) else {
-                return Ok(JsonValue::Undefined);
-            };
-            let picture_arg = arg(args, 1);
-            match as_string(&picture_arg) {
-                None => Ok(JsonValue::Number(datetime::to_millis_iso(&timestamp)?)),
-                Some(picture) => match datetime::parse_datetime(&timestamp, picture)? {
-                    Some(m) => Ok(JsonValue::Number(m)),
-                    None => Ok(JsonValue::Undefined),
-                },
-            }
-        }))),
+        JsonFunction::new(Arc::new(BuiltinCallable::sync_fn(Some(2), to_millis))),
     );
 }

@@ -48,7 +48,7 @@ pub(super) fn eval_path<'a>(
             .get("steps")
             .and_then(Value::as_array)
             .ok_or_else(|| Error::new("E2002", "Path node missing steps"))?;
-        if let Some(result) = eval_borrowed_name_path(node, steps, focus) {
+        if let Some(result) = eval_borrowed_name_path(node, steps, input, focus, bindings) {
             return Ok(result);
         }
         let starts_from_variable = steps
@@ -60,12 +60,18 @@ pub(super) fn eval_path<'a>(
         // singleton sequence so a self-contained first step (e.g. `$split(...)` or a
         // literal `{...}`) still evaluates exactly once. Variable-start paths are
         // absolute and keep the focus verbatim.
-        // Name steps consume a borrowed view and produce an owned result before
-        // later steps can observe the initial sequence's flags.
+        // Variable steps, name steps, and calls on scalar contexts borrow the focus and
+        // produce an owned result before later steps observe sequence flags.
         let borrow_focus = steps.first().is_some_and(|step| {
-            step.get("type").and_then(Value::as_str) == Some("name")
+            let step_type = step.get("type").and_then(Value::as_str);
+            (step_type == Some("variable")
+                || (!focus.is_undefined()
+                    && (step_type == Some("name")
+                        || (step_type == Some("function")
+                            && !matches!(focus, JsonValue::Array(_))))))
                 && step.get("tuple").and_then(Value::as_bool) != Some(true)
-        }) && !focus.is_undefined();
+                && step.get("consarray").and_then(Value::as_bool) != Some(true)
+        });
         let mut current = if borrow_focus {
             Cow::Borrowed(focus)
         } else {
@@ -121,7 +127,7 @@ pub(super) fn eval_path<'a>(
                     eval_path_step(
                         step,
                         index,
-                        starts_from_variable,
+                        starts_from_variable && borrow_focus,
                         index == steps.len() - 1,
                         input,
                         &current,
@@ -169,11 +175,47 @@ pub(super) fn eval_path<'a>(
 }
 
 /// Pure property paths keep references through lookup, flattening and constant
-/// index filters. Expressions needing bindings or evaluation use `eval_path`.
-fn eval_borrowed_name_path(node: &Value, steps: &[Value], focus: &JsonValue) -> Option<JsonValue> {
+/// index filters, including a leading bound variable. Dynamic steps use `eval_path`.
+fn eval_borrowed_name_path<'a>(
+    node: &Value,
+    steps: &[Value],
+    input: &'a JsonValue,
+    focus: &'a JsonValue,
+    bindings: &'a Bindings,
+) -> Option<JsonValue> {
     if steps.is_empty() || node.get("group").is_some() || node.get("tuple").is_some() {
         return None;
     }
+    let (steps, initial, absolute) =
+        if steps[0].get("type").and_then(Value::as_str) == Some("variable") {
+            if steps.len() < 2
+                || [
+                    "tuple",
+                    "focus",
+                    "index",
+                    "predicate",
+                    "group",
+                    "stages",
+                    "keepArray",
+                ]
+                .iter()
+                .any(|key| steps[0].get(key).is_some())
+            {
+                return None;
+            }
+            let value = super::callable::variable_value(&steps[0], input, focus, bindings)?;
+            // `eval(variable)` normalizes a singleton sequence before the path step
+            // flattens its result. Preserve that one-level normalization here.
+            let value = match value {
+                JsonValue::Array(array) if array.is_sequence && array.elements.len() == 1 => {
+                    &array.elements[0]
+                }
+                other => other,
+            };
+            (&steps[1..], value, true)
+        } else {
+            (steps, focus, false)
+        };
     for step in steps {
         if step.get("type").and_then(Value::as_str) != Some("name")
             || ["tuple", "focus", "index", "predicate", "group"]
@@ -195,7 +237,10 @@ fn eval_borrowed_name_path(node: &Value, steps: &[Value], focus: &JsonValue) -> 
         }
     }
 
-    let mut current: Vec<&JsonValue> = sequence_items(focus).iter().collect();
+    let mut current: Vec<&JsonValue> = match initial {
+        JsonValue::Array(array) if absolute && array.outer_wrapper => vec![initial],
+        other => sequence_items(other).iter().collect(),
+    };
     for (step_index, step) in steps.iter().enumerate() {
         let key = step
             .get("value")
@@ -535,8 +580,8 @@ fn apply_tuple_stage<'a>(
 
 fn eval_path_step<'a>(
     step: &'a Value,
-    _step_index: usize,
-    _starts_from_variable: bool,
+    step_index: usize,
+    starts_from_variable: bool,
     is_last: bool,
     input: &'a JsonValue,
     current: &'a JsonValue,
@@ -564,7 +609,14 @@ fn eval_path_step<'a>(
         // to each individual result, then flatten the per-item results into one
         // sequence (cons arrays / non-sequence arrays are NOT flattened).
         let mut results: Vec<JsonValue> = Vec::new();
-        for item in sequence_items(current) {
+        let items = if step_index == 0 && starts_from_variable {
+            // An absolute path evaluates its leading variable once against the
+            // original focus, without cloning it into a singleton sequence.
+            std::slice::from_ref(current)
+        } else {
+            sequence_items(current)
+        };
+        for item in items {
             let mut res = eval_step_expr(step, step_type, input, item, functions, bindings).await?;
             if let Some(stages) = stages {
                 for stage in stages {

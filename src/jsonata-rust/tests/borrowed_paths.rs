@@ -2,6 +2,50 @@ use async_jsonata_rust::{Evaluator, JsonValue};
 use serde_json::json;
 
 #[test]
+fn absolute_indexed_variables_evaluate_once_for_any_focus() {
+    let evaluator = Evaluator::with_builtins();
+    for input in [
+        JsonValue::Undefined,
+        JsonValue::from_serde_json(&json!([])),
+        JsonValue::from_serde_json(&json!([{"v": 1}, {"v": 2}])),
+    ] {
+        for (source, expected) in [
+            ("($a := [10, 20]; $a[0])", json!(10)),
+            ("($a := [10, 20]; $a[-1])", json!(20)),
+            ("($a := [10, 20]; $a[0][])", json!([10])),
+            ("($a := [10, 20]; $a[$ > 10])", json!(20)),
+            ("($a := [[10, 20], [30]]; $a[0][1])", json!(20)),
+            ("($f := function($a){$a[0]*$a[1]}; $f([3,4]))", json!(12)),
+        ] {
+            let expression = evaluator.parse(source).unwrap();
+            assert_eq!(
+                evaluator
+                    .evaluate(&expression, &input)
+                    .unwrap()
+                    .to_serde_json(),
+                Some(expected),
+                "{source} with {input:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn lambda_signature_receives_the_current_call_focus() {
+    let evaluator = Evaluator::with_builtins();
+    let expression = evaluator
+        .parse("($f := function($n, $x)<ns-:s>{$x}; ['a', 'b'].$f(1))")
+        .unwrap();
+    assert_eq!(
+        evaluator
+            .evaluate(&expression, &JsonValue::Undefined)
+            .unwrap()
+            .to_serde_json(),
+        Some(json!(["a", "b"]))
+    );
+}
+
+#[test]
 fn property_paths_preserve_per_parent_indices_and_array_boundaries() {
     let evaluator = Evaluator::with_builtins();
     let source = json!({
@@ -23,6 +67,10 @@ fn property_paths_preserve_per_parent_indices_and_array_boundaries() {
         ("nested.v", json!([5, 6, 7])),
         ("groups.items[v > 2].v", json!([3, 4])),
         ("groups.items[0].v = [1, 3]", json!(true)),
+        ("$.groups.items[0].v", json!([1, 3])),
+        ("$$.groups.items[0].v", json!([1, 3])),
+        ("($arg := groups; $arg.items[0].v)", json!([1, 3])),
+        ("(function($arg){$arg.items[0].v})(groups)", json!([1, 3])),
     ] {
         let parsed = evaluator.parse(expression).unwrap();
         for _ in 0..3 {

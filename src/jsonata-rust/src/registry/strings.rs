@@ -10,12 +10,14 @@ use super::callable::BuiltinCallable;
 pub(super) fn register(registry: &mut HashMap<String, JsonFunction>) {
     registry.insert(
         "string".to_string(),
-        JsonFunction::new(Arc::new(BuiltinCallable::sync_fn(Some(1), |args| {
-            let input = arg(args, 0);
-            let pretty = arg(args, 1);
-            let is_pretty = matches!(pretty, JsonValue::Bool(true));
-            strings::string(&input, is_pretty)
-        }))),
+        JsonFunction::new(Arc::new(BuiltinCallable::sync_fn_without_focus(
+            Some(1),
+            |args| {
+                let input = args.first().unwrap_or(&JsonValue::Undefined);
+                let is_pretty = matches!(args.get(1), Some(JsonValue::Bool(true)));
+                strings::string(input, is_pretty)
+            },
+        ))),
     );
 
     registry.insert(

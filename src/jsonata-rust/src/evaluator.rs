@@ -1,7 +1,6 @@
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::future::Future;
-use std::ops::{Deref, DerefMut};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::Arc;
@@ -19,6 +18,8 @@ pub(crate) type Functions = Arc<HashMap<String, JsonFunction>>;
 
 mod callable;
 mod expressions;
+mod frames;
+pub(crate) use frames::FrameScope;
 mod lambda;
 mod ops;
 mod path;
@@ -29,38 +30,56 @@ mod value;
 pub(crate) use callable::prepare_regex;
 pub(crate) use signature::Signature;
 
-/// A lexical environment frame: the variable map plus the current evaluation's
-/// shared [`Budget`]. It derefs to the underlying `HashMap`, so existing
-/// `get` / `insert` / `iter` / `contains_key` usage is unchanged; cloning a
-/// frame (as every nested scope does) shares the *same* `Budget` `Arc`, so the
-/// whole evaluation counts recursion against one owner instead of a thread-local.
+/// A lexical frame with copy-on-write locals and an immutable enclosing scope.
+/// Calls add arguments to a fresh frame rather than copying captured values.
+/// Every frame shares the evaluation's recursion budget.
 #[derive(Clone)]
 pub(crate) struct Bindings {
-    vars: HashMap<String, JsonValue>,
+    vars: Arc<HashMap<String, JsonValue>>,
+    parent: Option<Arc<Bindings>>,
     budget: Arc<Budget>,
+    frames: std::sync::Weak<FrameScope>,
 }
 
 impl Bindings {
     fn from_map(vars: HashMap<String, JsonValue>, budget: Arc<Budget>) -> Self {
-        Self { vars, budget }
+        Self {
+            vars: Arc::new(vars),
+            parent: None,
+            budget,
+            frames: std::sync::Weak::new(),
+        }
     }
 
     fn budget(&self) -> &Arc<Budget> {
         &self.budget
     }
-}
 
-impl Deref for Bindings {
-    type Target = HashMap<String, JsonValue>;
-
-    fn deref(&self) -> &Self::Target {
-        &self.vars
+    fn child(parent: Arc<Self>) -> Self {
+        Self {
+            vars: Arc::new(HashMap::new()),
+            budget: Arc::clone(&parent.budget),
+            frames: parent.frames.clone(),
+            parent: Some(parent),
+        }
     }
-}
 
-impl DerefMut for Bindings {
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        &mut self.vars
+    fn get(&self, key: &str) -> Option<&JsonValue> {
+        let mut frame = self;
+        loop {
+            if let Some(value) = frame.vars.get(key) {
+                return Some(value);
+            }
+            frame = frame.parent.as_deref()?;
+        }
+    }
+
+    fn contains_key(&self, key: &str) -> bool {
+        self.get(key).is_some()
+    }
+
+    fn insert(&mut self, key: String, value: JsonValue) -> Option<JsonValue> {
+        Arc::make_mut(&mut self.vars).insert(key, value)
     }
 }
 
@@ -112,7 +131,9 @@ pub(crate) async fn evaluate_expression_with_bindings_async(
             JsonValue::Number(monotonic_eval_millis() as f64),
         );
     }
-    let eval_bindings = Bindings::from_map(vars, budget);
+    let scope = Arc::new(FrameScope::default());
+    let mut eval_bindings = Bindings::from_map(vars, budget);
+    eval_bindings.frames = Arc::downgrade(&scope);
 
     // Mirror upstream JSONata: if the input document is a plain JSON array (not
     // already a sequence) wrap it in a singleton outer-wrapper sequence so a
@@ -130,7 +151,9 @@ pub(crate) async fn evaluate_expression_with_bindings_async(
         other => Cow::Borrowed(other),
     };
 
-    eval(ast, &document, &document, functions, &eval_bindings).await
+    eval(ast, &document, &document, functions, &eval_bindings)
+        .await
+        .map(|value| scope.own_result(value))
 }
 
 /// Wraps a future so every poll runs with a guaranteed minimum of native stack,
@@ -180,72 +203,90 @@ pub(super) fn eval<'a>(
         inner: async move {
             let node_type = node.get("type").and_then(Value::as_str).unwrap_or_default();
 
-            let mut result = match node_type {
-                "path" => path::eval_path(node, input, focus, functions, bindings).await,
-                "name" => {
-                    let name = node
-                        .get("value")
-                        .and_then(Value::as_str)
-                        .unwrap_or_default();
-                    Ok(core::lookup(focus, name))
-                }
-                "variable" => callable::eval_variable(node, input, focus, functions, bindings),
-                "string" => Ok(JsonValue::String(
-                    node.get("value")
-                        .and_then(Value::as_str)
-                        .unwrap_or_default()
-                        .to_owned(),
-                )),
-                "number" => Ok(JsonValue::Number(
-                    node.get("value").and_then(Value::as_f64).unwrap_or(0.0),
-                )),
-                "value" => Ok(value::json_value_from_ast(
-                    node.get("value").unwrap_or(&Value::Null),
-                )),
-                "regex" => callable::eval_regex(node, focus, bindings).await,
-                "function" => {
-                    callable::eval_function(node, input, focus, functions, bindings).await
-                }
-                "binary" => ops::eval_binary(node, input, focus, functions, bindings).await,
-                "apply" => callable::eval_apply(node, input, focus, functions, bindings).await,
-                "partial" => callable::eval_partial(node, input, focus, functions, bindings).await,
-                "block" => expressions::eval_block(node, input, focus, functions, bindings).await,
-                "unary" => expressions::eval_unary(node, input, focus, functions, bindings).await,
-                "bind" => {
-                    let (name, mut value) =
-                        expressions::eval_bind(node, input, focus, functions, bindings).await?;
-                    // A bind that is the sole body of a lambda (`function(){ $f := ... }`)
-                    // is evaluated here rather than via `eval_block`; still rebind a
-                    // bound function to its own name so it (and any nested closures it
-                    // returns) can refer to itself recursively, matching the block path.
-                    if let JsonValue::Function(function) = &value {
-                        if let Some(rebound) = lambda::bind_recursive_name(function, &name) {
-                            value = JsonValue::Function(rebound);
-                        }
+            // A filter can select from a bound variable without first copying its
+            // entire value. Keep ownership at the evaluator's result boundary.
+            let borrowed = (node_type == "variable")
+                .then(|| callable::variable_value(node, input, focus, bindings))
+                .flatten();
+            let mut result = if let Some(value) = borrowed {
+                Cow::Borrowed(value)
+            } else {
+                Cow::Owned(match node_type {
+                    "path" => path::eval_path(node, input, focus, functions, bindings).await,
+                    "name" => {
+                        let name = node
+                            .get("value")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default();
+                        Ok(core::lookup(focus, name))
                     }
-                    Ok(value)
-                }
-                "lambda" => lambda::eval_lambda(node, input, focus, functions, bindings),
-                "condition" => {
-                    expressions::eval_condition(node, input, focus, functions, bindings).await
-                }
-                "wildcard" => Ok(path::apply_wildcard(focus)),
-                "descendant" => Ok(path::apply_descendant(focus)),
-                "parent" => path::eval_parent(node, bindings),
-                "sort" => path::apply_sort_step(node, input, focus, functions, bindings).await,
-                _ => Err(Error::new(
-                    "E2001",
-                    format!("Unsupported AST node type: {node_type}"),
-                )),
-            }?;
+                    "variable" => callable::eval_variable(node, input, focus, functions, bindings),
+                    "string" => Ok(JsonValue::String(
+                        node.get("value")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                            .to_owned(),
+                    )),
+                    "number" => Ok(JsonValue::Number(
+                        node.get("value").and_then(Value::as_f64).unwrap_or(0.0),
+                    )),
+                    "value" => Ok(value::json_value_from_ast(
+                        node.get("value").unwrap_or(&Value::Null),
+                    )),
+                    "regex" => callable::eval_regex(node, focus, bindings).await,
+                    "function" => {
+                        callable::eval_function(node, input, focus, functions, bindings).await
+                    }
+                    "binary" => ops::eval_binary(node, input, focus, functions, bindings).await,
+                    "apply" => callable::eval_apply(node, input, focus, functions, bindings).await,
+                    "partial" => {
+                        callable::eval_partial(node, input, focus, functions, bindings).await
+                    }
+                    "block" => {
+                        expressions::eval_block(node, input, focus, functions, bindings).await
+                    }
+                    "unary" => {
+                        expressions::eval_unary(node, input, focus, functions, bindings).await
+                    }
+                    "bind" => {
+                        let (name, mut value) =
+                            expressions::eval_bind(node, input, focus, functions, bindings).await?;
+                        // A bind that is the sole body of a lambda (`function(){ $f := ... }`)
+                        // is evaluated here rather than via `eval_block`; still rebind a
+                        // bound function to its own name so it (and any nested closures it
+                        // returns) can refer to itself recursively, matching the block path.
+                        if let JsonValue::Function(function) = &value {
+                            if let Some(rebound) = lambda::bind_recursive_name(function, &name) {
+                                value = JsonValue::Function(rebound);
+                            }
+                        }
+                        Ok(value)
+                    }
+                    "lambda" => lambda::eval_lambda(node, input, focus, functions, bindings),
+                    "condition" => {
+                        expressions::eval_condition(node, input, focus, functions, bindings).await
+                    }
+                    "wildcard" => Ok(path::apply_wildcard(focus)),
+                    "descendant" => Ok(path::apply_descendant(focus)),
+                    "parent" => path::eval_parent(node, bindings),
+                    "sort" => path::apply_sort_step(node, input, focus, functions, bindings).await,
+                    _ => Err(Error::new(
+                        "E2001",
+                        format!("Unsupported AST node type: {node_type}"),
+                    )),
+                }?)
+            };
 
             if let Some(predicates) = node.get("predicate").and_then(Value::as_array) {
                 for predicate in predicates {
                     let expr = predicate.get("expr").unwrap_or(predicate);
-                    result = path::apply_predicate_expr(expr, input, &result, functions, bindings)
-                        .await?;
+                    result = Cow::Owned(
+                        path::apply_predicate_expr(expr, input, &result, functions, bindings)
+                            .await?,
+                    );
                 }
             }
+            let mut result = result.into_owned();
 
             if node_type != "path" {
                 if let Some(group) = node.get("group") {

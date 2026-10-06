@@ -104,6 +104,7 @@ dependencies = [
  "percent-encoding",
  "rand",
  "regex",
+ "regex-syntax",
  "ryu",
  "serde",
  "serde_json",

@@ -161,6 +161,10 @@ fn word_values() -> std::collections::HashMap<String, f64> {
 
 fn words_to_number(text: &str) -> f64 {
     let values = word_values();
+    words_to_number_with_values(text, &values)
+}
+
+fn words_to_number_with_values(text: &str, values: &std::collections::HashMap<String, f64>) -> f64 {
     // split on ", " | " and " | whitespace | "-"
     let mut parts: Vec<String> = Vec::new();
     {
@@ -1458,185 +1462,213 @@ fn parse_iso8601(s: &str) -> Option<f64> {
 // ---------------------------------------------------------------------------
 
 pub fn parse_datetime(timestamp: &str, picture: &str) -> Result<Option<f64>, JsonError> {
-    let spec = analyse_datetime_picture(picture)?;
-
-    // Build regex parts. We hand-roll a matcher over the parts.
-    let mut matchers: Vec<RegexPart> = Vec::new();
-    for part in &spec {
-        matchers.push(build_regex_part(part)?);
-    }
-
-    // Build full regex string, case-insensitive, with capturing groups around
-    // each non-literal part's regex.
-    let mut regex_str = String::from("(?i)^");
-    for m in &matchers {
-        if m.parse_kind == ParseKind::Literal {
-            regex_str.push_str(&m.regex);
-        } else {
-            regex_str.push('(');
-            regex_str.push_str(&m.regex);
-            regex_str.push(')');
-        }
-    }
-    regex_str.push('$');
-
-    let re = regex::Regex::new(&regex_str)
-        .map_err(|_| JsonError::new("D3137", "invalid generated regex"))?;
-    let caps = match re.captures(timestamp) {
-        Some(c) => c,
-        None => return Ok(None),
-    };
-
-    // Extract component values.
-    let mut components: std::collections::HashMap<char, f64> = std::collections::HashMap::new();
-    let mut group_idx = 1;
-    for m in &matchers {
-        if m.parse_kind == ParseKind::Literal {
-            continue;
-        }
-        let value = caps.get(group_idx).map(|mt| mt.as_str()).unwrap_or("");
-        group_idx += 1;
-        let parsed = parse_regex_value(m, value);
-        if let Some(v) = parsed {
-            components.insert(m.component, v);
-        }
-    }
-
-    if components.is_empty() {
-        return Ok(None);
-    }
-
-    // bitmask logic
-    let dm_a: u32 = 161;
-    let dm_b: u32 = 130;
-    let dm_c: u32 = 84;
-    let dm_d: u32 = 72;
-    let tm_a: u32 = 23;
-    let tm_b: u32 = 47;
-
-    let mut mask: u32 = 0;
-    let shift = |mask: &mut u32, present: bool| {
-        *mask <<= 1;
-        if present {
-            *mask += 1;
-        }
-    };
-    let is_type = |mask: u32, t: u32| -> bool { (!t & mask) == 0 && (t & mask) != 0 };
-
-    for part in "YXMxWwdD".chars() {
-        shift(&mut mask, components.contains_key(&part));
-    }
-    let date_a = is_type(mask, dm_a);
-    let date_b = !date_a && is_type(mask, dm_b);
-    let date_c = is_type(mask, dm_c);
-    let date_d = !date_c && is_type(mask, dm_d);
-
-    mask = 0;
-    for part in "PHhmsf".chars() {
-        shift(&mut mask, components.contains_key(&part));
-    }
-    let time_a = is_type(mask, tm_a);
-    let time_b = !time_a && is_type(mask, tm_b);
-
-    let date_comps = if date_b {
-        "YD"
-    } else if date_c {
-        "XxwF"
-    } else if date_d {
-        "XWF"
-    } else {
-        "YMD"
-    };
-    let time_comps = if time_b { "Phmsf" } else { "Hmsf" };
-
-    let comps: String = format!("{date_comps}{time_comps}");
-
-    let now = OffsetDateTime::now_utc();
-    let mut start_specified = false;
-    let mut end_specified = false;
-    for part in comps.chars() {
-        if !components.contains_key(&part) {
-            if start_specified {
-                let default = if "MDd".contains(part) { 1.0 } else { 0.0 };
-                components.insert(part, default);
-                end_specified = true;
-            } else {
-                if let Fragment::Num(v) = get_datetime_fragment(now, part) {
-                    components.insert(part, v);
-                }
-            }
-        } else {
-            start_specified = true;
-            if end_specified {
-                return Err(JsonError::new("D3136", "gap between specified components"));
-            }
-        }
-    }
-
-    // fill in
-    let mut m_val = *components.get(&'M').unwrap_or(&0.0);
-    if m_val > 0.0 {
-        m_val -= 1.0;
-    } else {
-        m_val = 0.0;
-    }
-    components.insert('M', m_val);
-
-    let y = *components.get(&'Y').unwrap_or(&0.0) as i64;
-
-    let (mut month0, mut day);
-    if date_b {
-        let first_jan = date_utc_ymd(y, 0, 1);
-        let d = *components.get(&'d').unwrap_or(&1.0);
-        let offset_millis = (d - 1.0) as i64 * MILLIS_IN_DAY;
-        let derived = OffsetDateTime::from_unix_timestamp_nanos(
-            ((first_jan + offset_millis) as i128) * 1_000_000,
-        )
-        .map_err(|_| JsonError::new("D3138", "invalid date"))?;
-        month0 = (derived.month() as u8 - 1) as i64;
-        day = derived.day() as i64;
-    } else {
-        month0 = m_val as i64;
-        day = *components.get(&'D').unwrap_or(&1.0) as i64;
-    }
-
-    if date_c || date_d {
-        return Err(JsonError::new("D3136", "unsupported date format"));
-    }
-
-    let mut hour = *components.get(&'H').unwrap_or(&0.0) as i64;
-    if time_b {
-        let h = *components.get(&'h').unwrap_or(&0.0) as i64;
-        hour = if h == 12 { 0 } else { h };
-        if components.get(&'P').copied() == Some(1.0) {
-            hour += 12;
-        }
-    }
-    let minute = *components.get(&'m').unwrap_or(&0.0) as i64;
-    let second = *components.get(&'s').unwrap_or(&0.0) as i64;
-    let frac = *components.get(&'f').unwrap_or(&0.0) as i64;
-
-    // clamp month/day variables used
-    let _ = &mut month0;
-    let _ = &mut day;
-
-    let base = date_utc_ymd(y, month0, day);
-    let mut millis = base + ((hour * 60 + minute) * 60 + second) * 1000 + frac;
-
-    let tz = components
-        .get(&'Z')
-        .or_else(|| components.get(&'z'))
-        .copied();
-    if let Some(tz) = tz {
-        if tz != 0.0 {
-            millis -= (tz as i64) * 60 * 1000;
-        }
-    }
-
-    Ok(Some(millis as f64))
+    PreparedDateTime::new(picture)?.parse(timestamp)
 }
 
-#[derive(Clone, PartialEq)]
+#[derive(Debug)]
+pub(crate) struct PreparedDateTime {
+    parts: Vec<DatePart>,
+}
+
+impl PreparedDateTime {
+    pub(crate) fn new(picture: &str) -> Result<Self, JsonError> {
+        let spec = analyse_datetime_picture(picture)?;
+
+        let mut words = None;
+        let mut parts = Vec::with_capacity(spec.len());
+        for part in &spec {
+            parts.push(build_date_part(part, &mut words)?);
+        }
+        Ok(Self { parts })
+    }
+
+    pub(crate) fn parse(&self, timestamp: &str) -> Result<Option<f64>, JsonError> {
+        let spans = match self.match_parts(timestamp) {
+            Some(spans) => spans,
+            None => return Ok(None),
+        };
+
+        // Extract component values.
+        let mut components: std::collections::HashMap<char, f64> = std::collections::HashMap::new();
+        for (m, span) in self.parts.iter().zip(spans) {
+            if m.parse_kind == ParseKind::Literal {
+                continue;
+            }
+            let parsed = parse_date_value(m, &timestamp[span]);
+            if let Some(v) = parsed {
+                components.insert(m.component, v);
+            }
+        }
+
+        if components.is_empty() {
+            return Ok(None);
+        }
+
+        // bitmask logic
+        let dm_a: u32 = 161;
+        let dm_b: u32 = 130;
+        let dm_c: u32 = 84;
+        let dm_d: u32 = 72;
+        let tm_a: u32 = 23;
+        let tm_b: u32 = 47;
+
+        let mut mask: u32 = 0;
+        let shift = |mask: &mut u32, present: bool| {
+            *mask <<= 1;
+            if present {
+                *mask += 1;
+            }
+        };
+        let is_type = |mask: u32, t: u32| -> bool { (!t & mask) == 0 && (t & mask) != 0 };
+
+        for part in "YXMxWwdD".chars() {
+            shift(&mut mask, components.contains_key(&part));
+        }
+        let date_a = is_type(mask, dm_a);
+        let date_b = !date_a && is_type(mask, dm_b);
+        let date_c = is_type(mask, dm_c);
+        let date_d = !date_c && is_type(mask, dm_d);
+
+        mask = 0;
+        for part in "PHhmsf".chars() {
+            shift(&mut mask, components.contains_key(&part));
+        }
+        let time_a = is_type(mask, tm_a);
+        let time_b = !time_a && is_type(mask, tm_b);
+
+        let date_comps = if date_b {
+            "YD"
+        } else if date_c {
+            "XxwF"
+        } else if date_d {
+            "XWF"
+        } else {
+            "YMD"
+        };
+        let time_comps = if time_b { "Phmsf" } else { "Hmsf" };
+
+        let comps: String = format!("{date_comps}{time_comps}");
+
+        let now = OffsetDateTime::now_utc();
+        let mut start_specified = false;
+        let mut end_specified = false;
+        for part in comps.chars() {
+            if !components.contains_key(&part) {
+                if start_specified {
+                    let default = if "MDd".contains(part) { 1.0 } else { 0.0 };
+                    components.insert(part, default);
+                    end_specified = true;
+                } else {
+                    if let Fragment::Num(v) = get_datetime_fragment(now, part) {
+                        components.insert(part, v);
+                    }
+                }
+            } else {
+                start_specified = true;
+                if end_specified {
+                    return Err(JsonError::new("D3136", "gap between specified components"));
+                }
+            }
+        }
+
+        // fill in
+        let mut m_val = *components.get(&'M').unwrap_or(&0.0);
+        if m_val > 0.0 {
+            m_val -= 1.0;
+        } else {
+            m_val = 0.0;
+        }
+        components.insert('M', m_val);
+
+        let y = *components.get(&'Y').unwrap_or(&0.0) as i64;
+
+        let (mut month0, mut day);
+        if date_b {
+            let first_jan = date_utc_ymd(y, 0, 1);
+            let d = *components.get(&'d').unwrap_or(&1.0);
+            let offset_millis = (d - 1.0) as i64 * MILLIS_IN_DAY;
+            let derived = OffsetDateTime::from_unix_timestamp_nanos(
+                ((first_jan + offset_millis) as i128) * 1_000_000,
+            )
+            .map_err(|_| JsonError::new("D3138", "invalid date"))?;
+            month0 = (derived.month() as u8 - 1) as i64;
+            day = derived.day() as i64;
+        } else {
+            month0 = m_val as i64;
+            day = *components.get(&'D').unwrap_or(&1.0) as i64;
+        }
+
+        if date_c || date_d {
+            return Err(JsonError::new("D3136", "unsupported date format"));
+        }
+
+        let mut hour = *components.get(&'H').unwrap_or(&0.0) as i64;
+        if time_b {
+            let h = *components.get(&'h').unwrap_or(&0.0) as i64;
+            hour = if h == 12 { 0 } else { h };
+            if components.get(&'P').copied() == Some(1.0) {
+                hour += 12;
+            }
+        }
+        let minute = *components.get(&'m').unwrap_or(&0.0) as i64;
+        let second = *components.get(&'s').unwrap_or(&0.0) as i64;
+        let frac = *components.get(&'f').unwrap_or(&0.0) as i64;
+
+        // clamp month/day variables used
+        let _ = &mut month0;
+        let _ = &mut day;
+
+        let base = date_utc_ymd(y, month0, day);
+        let mut millis = base + ((hour * 60 + minute) * 60 + second) * 1000 + frac;
+
+        let tz = components
+            .get(&'Z')
+            .or_else(|| components.get(&'z'))
+            .copied();
+        if let Some(tz) = tz {
+            if tz != 0.0 {
+                millis -= (tz as i64) * 60 * 1000;
+            }
+        }
+
+        Ok(Some(millis as f64))
+    }
+
+    fn match_parts(&self, text: &str) -> Option<Vec<std::ops::Range<usize>>> {
+        if self.parts.is_empty() {
+            return text.is_empty().then(Vec::new);
+        }
+        // Try greedy token boundaries first. Memoized failures prevent repeated
+        // work when adjacent markers or literals allow more than one split.
+        // The explicit stack also handles long pictures without recursion.
+        let mut failed = std::collections::HashSet::new();
+        let mut spans = vec![0..0; self.parts.len()];
+        let mut stack = vec![(0, self.parts[0].ends(text, 0).into_iter())];
+        while !stack.is_empty() {
+            let index = stack.len() - 1;
+            let (start, ends) = stack.last_mut().unwrap();
+            let start = *start;
+            let Some(end) = ends.next() else {
+                failed.insert((index, start));
+                stack.pop();
+                continue;
+            };
+            spans[index] = start..end;
+            if index + 1 == self.parts.len() {
+                if end == text.len() {
+                    return Some(spans);
+                }
+                continue;
+            }
+            if !failed.contains(&(index + 1, end)) {
+                stack.push((end, self.parts[index + 1].ends(text, end).into_iter()));
+            }
+        }
+        None
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
 enum ParseKind {
     Literal,
     Letters,
@@ -1647,10 +1679,13 @@ enum ParseKind {
     Timezone,
 }
 
-struct RegexPart {
+#[derive(Debug)]
+struct DatePart {
     component: char,
-    regex: String,
+    literal: Vec<LiteralChar>,
     parse_kind: ParseKind,
+    parse_width: Option<usize>,
+    words: Option<std::sync::Arc<WordMatcher>>,
     // for decimal
     ordinal: bool,
     regular: bool,
@@ -1662,15 +1697,18 @@ struct RegexPart {
     lookup: Vec<(String, f64)>,
     // timezone
     tz_separator: Option<char>,
+    tz_separator_match: Option<LiteralChar>,
     tz_is_z: bool,
 }
 
-impl RegexPart {
+impl DatePart {
     fn empty(component: char) -> Self {
-        RegexPart {
+        DatePart {
             component,
-            regex: String::new(),
+            literal: Vec::new(),
             parse_kind: ParseKind::Literal,
+            parse_width: None,
+            words: None,
             ordinal: false,
             regular: false,
             grouping_chars: Vec::new(),
@@ -1678,34 +1716,241 @@ impl RegexPart {
             upper: false,
             lookup: Vec::new(),
             tz_separator: None,
+            tz_separator_match: None,
             tz_is_z: false,
         }
     }
-}
 
-fn regex_escape(s: &str) -> String {
-    let mut out = String::new();
-    for c in s.chars() {
-        if ".*+?^${}()|[]\\".contains(c) {
-            out.push('\\');
+    fn ends(&self, text: &str, start: usize) -> Vec<usize> {
+        match self.parse_kind {
+            ParseKind::Literal => {
+                let mut end = start;
+                for literal in &self.literal {
+                    let Some(c) = text[end..].chars().next() else {
+                        return Vec::new();
+                    };
+                    if !literal.matches(c) {
+                        return Vec::new();
+                    }
+                    end += c.len_utf8();
+                }
+                vec![end]
+            }
+            ParseKind::Letters | ParseKind::NameLookup => prefix_ends(text, start, |c| {
+                folded_ascii(c).is_some_and(|b| b.is_ascii_alphabetic())
+            }),
+            ParseKind::Roman => prefix_ends(text, start, |c| {
+                folded_ascii(c).is_some_and(|b| b"mdclxvi".contains(&b))
+            }),
+            ParseKind::Words => self.words.as_ref().expect("word matcher").ends(text, start),
+            ParseKind::Decimal => {
+                let mut ends = prefix_ends(text, start, |c| c.is_ascii_digit());
+                if let Some(width) = self.parse_width {
+                    if width == 0 {
+                        ends = vec![start];
+                    } else {
+                        ends.retain(|end| end - start == width);
+                    }
+                }
+                if !self.ordinal {
+                    return ends;
+                }
+                ends.into_iter()
+                    .filter_map(|end| {
+                        ["th", "st", "nd", "rd"]
+                            .into_iter()
+                            .find_map(|suffix| match_ascii_prefix(text, end, suffix))
+                    })
+                    .collect()
+            }
+            ParseKind::Timezone => {
+                let mut pos = start;
+                if self.tz_is_z {
+                    let Some(end) = match_ascii_prefix(text, pos, "gmt") else {
+                        return Vec::new();
+                    };
+                    pos = end;
+                }
+                if !matches!(text.as_bytes().get(pos), Some(b'+' | b'-')) {
+                    return Vec::new();
+                }
+                let hours = prefix_ends(text, pos + 1, |c| c.is_ascii_digit());
+                let Some(separator) = &self.tz_separator_match else {
+                    return hours;
+                };
+                let mut ends = Vec::new();
+                for hour_end in hours {
+                    let Some(c) = text[hour_end..].chars().next() else {
+                        continue;
+                    };
+                    if separator.matches(c) {
+                        ends.extend(prefix_ends(text, hour_end + c.len_utf8(), |c| {
+                            c.is_ascii_digit()
+                        }));
+                    }
+                }
+                ends
+            }
         }
-        out.push(c);
     }
-    out
 }
 
-fn build_regex_part(part: &Part) -> Result<RegexPart, JsonError> {
+// Keep the Unicode simple case-folding behavior of the previous matcher.
+// Only non-ASCII picture literals need the Unicode table; no regex is built.
+#[derive(Debug)]
+enum LiteralChar {
+    Ascii(u8),
+    Unicode(Vec<regex_syntax::hir::ClassUnicodeRange>),
+}
+
+impl LiteralChar {
+    fn new(c: char) -> Self {
+        if c.is_ascii() {
+            return Self::Ascii(c.to_ascii_lowercase() as u8);
+        }
+        let mut class =
+            regex_syntax::hir::ClassUnicode::new([regex_syntax::hir::ClassUnicodeRange::new(c, c)]);
+        class.case_fold_simple();
+        Self::Unicode(class.ranges().to_vec())
+    }
+
+    fn matches(&self, c: char) -> bool {
+        match self {
+            Self::Ascii(b) => folded_ascii(c) == Some(*b),
+            Self::Unicode(ranges) => ranges.iter().any(|r| r.start() <= c && c <= r.end()),
+        }
+    }
+}
+
+fn folded_ascii(c: char) -> Option<u8> {
+    match c {
+        'K' => Some(b'k'),
+        'ſ' => Some(b's'),
+        c if c.is_ascii() => Some(c.to_ascii_lowercase() as u8),
+        _ => None,
+    }
+}
+
+fn match_ascii_prefix(text: &str, start: usize, literal: &str) -> Option<usize> {
+    let mut end = start;
+    for expected in literal.bytes() {
+        let c = text[end..].chars().next()?;
+        if folded_ascii(c) != Some(expected) {
+            return None;
+        }
+        end += c.len_utf8();
+    }
+    Some(end)
+}
+
+fn prefix_ends(text: &str, start: usize, accepts: impl Fn(char) -> bool) -> Vec<usize> {
+    let mut ends = Vec::new();
+    for (offset, c) in text[start..].char_indices() {
+        if !accepts(c) {
+            break;
+        }
+        ends.push(start + offset + c.len_utf8());
+    }
+    ends.reverse();
+    ends
+}
+
+#[derive(Debug, Default)]
+struct WordNode {
+    children: [usize; 26],
+    terminal: bool,
+}
+
+#[derive(Debug)]
+struct WordMatcher {
+    nodes: Vec<WordNode>,
+    values: std::collections::HashMap<String, f64>,
+}
+
+impl WordMatcher {
+    fn new() -> Self {
+        let values = word_values();
+        let mut nodes = vec![WordNode::default()];
+        for word in values
+            .keys()
+            .map(String::as_str)
+            .chain(std::iter::once("and"))
+        {
+            let mut node = 0;
+            for byte in word.bytes() {
+                let letter = (byte - b'a') as usize;
+                if nodes[node].children[letter] == 0 {
+                    nodes[node].children[letter] = nodes.len();
+                    nodes.push(WordNode::default());
+                }
+                node = nodes[node].children[letter];
+            }
+            nodes[node].terminal = true;
+        }
+        Self { nodes, values }
+    }
+
+    fn token_ends(&self, text: &str, start: usize) -> Vec<usize> {
+        if matches!(text.as_bytes().get(start), Some(b'-' | b',' | b' ')) {
+            return vec![start + 1];
+        }
+        let mut node = 0;
+        let mut ends = Vec::new();
+        for (offset, c) in text[start..].char_indices() {
+            let Some(byte) = folded_ascii(c).filter(u8::is_ascii_lowercase) else {
+                break;
+            };
+            node = self.nodes[node].children[(byte - b'a') as usize];
+            if node == 0 {
+                break;
+            }
+            if self.nodes[node].terminal {
+                ends.push(start + offset + c.len_utf8());
+            }
+        }
+        ends
+    }
+
+    fn ends(&self, text: &str, start: usize) -> Vec<usize> {
+        // Postorder follows longest word first, then greedy repetition, just as
+        // the former length-sorted alternatives did. Positions are visited once.
+        let mut seen = std::collections::HashSet::new();
+        seen.insert(start);
+        let mut stack = vec![(start, false)];
+        let mut ends = Vec::new();
+        while let Some((pos, expanded)) = stack.pop() {
+            if expanded {
+                if pos != start {
+                    ends.push(pos);
+                }
+                continue;
+            }
+            stack.push((pos, true));
+            for end in self.token_ends(text, pos) {
+                if seen.insert(end) {
+                    stack.push((end, false));
+                }
+            }
+        }
+        ends
+    }
+}
+
+fn build_date_part(
+    part: &Part,
+    words: &mut Option<std::sync::Arc<WordMatcher>>,
+) -> Result<DatePart, JsonError> {
     match part {
         Part::Literal(value) => {
-            let mut p = RegexPart::empty('\0');
-            p.regex = regex_escape(value);
+            let mut p = DatePart::empty('\0');
+            p.literal = value.chars().map(LiteralChar::new).collect();
             p.parse_kind = ParseKind::Literal;
             Ok(p)
         }
         Part::Marker(marker) => {
             let component = marker.component;
             if component == 'Z' || component == 'z' {
-                let mut p = RegexPart::empty(component);
+                let mut p = DatePart::empty(component);
                 p.parse_kind = ParseKind::Timezone;
                 p.tz_is_z = component == 'z';
                 let int_format = marker.integer_format.as_ref().unwrap();
@@ -1718,26 +1963,16 @@ fn build_regex_part(part: &Part) -> Result<RegexPart, JsonError> {
                     None
                 };
                 p.tz_separator = separator;
-                let mut regex = String::new();
-                if component == 'z' {
-                    regex.push_str("GMT");
-                }
-                regex.push_str("[-+][0-9]+");
-                if let Some(sep) = separator {
-                    regex.push_str(&regex_escape(&sep.to_string()));
-                    regex.push_str("[0-9]+");
-                }
-                p.regex = regex;
+                p.tz_separator_match = separator.map(LiteralChar::new);
                 Ok(p)
             } else if let Some(int_format) = &marker.integer_format {
-                let mut p = build_integer_regex(int_format)?;
+                let mut p = build_integer_part(int_format, words)?;
                 p.component = component;
                 Ok(p)
             } else {
                 // month/day/period name
-                let mut p = RegexPart::empty(component);
+                let mut p = DatePart::empty(component);
                 p.parse_kind = ParseKind::NameLookup;
-                p.regex = "[a-zA-Z]+".to_string();
                 let mut lookup: Vec<(String, f64)> = Vec::new();
                 if component == 'M' || component == 'x' {
                     for (index, name) in MONTHS.iter().enumerate() {
@@ -1770,28 +2005,28 @@ fn build_regex_part(part: &Part) -> Result<RegexPart, JsonError> {
     }
 }
 
-fn build_integer_regex(format: &IntegerFormat) -> Result<RegexPart, JsonError> {
-    let mut p = RegexPart::empty('\0');
+fn build_integer_part(
+    format: &IntegerFormat,
+    words: &mut Option<std::sync::Arc<WordMatcher>>,
+) -> Result<DatePart, JsonError> {
+    let mut p = DatePart::empty('\0');
     let is_upper = format.case == TCase::Upper;
     match format.primary {
         Primary::Letters => {
             p.parse_kind = ParseKind::Letters;
             p.upper = is_upper;
-            p.regex = if is_upper { "[A-Z]+" } else { "[a-z]+" }.to_string();
         }
         Primary::Roman => {
             p.parse_kind = ParseKind::Roman;
             p.upper = is_upper;
-            p.regex = if is_upper { "[MDCLXVI]+" } else { "[mdclxvi]+" }.to_string();
         }
         Primary::Words => {
             p.parse_kind = ParseKind::Words;
-            let values = word_values();
-            let mut keys: Vec<String> = values.keys().cloned().collect();
-            keys.sort_by(|a, b| b.len().cmp(&a.len()).then(a.cmp(b)));
-            keys.push("and".to_string());
-            keys.push("[\\-, ]".to_string());
-            p.regex = format!("(?:{})+", keys.join("|"));
+            p.words = Some(
+                words
+                    .get_or_insert_with(|| std::sync::Arc::new(WordMatcher::new()))
+                    .clone(),
+            );
         }
         Primary::Decimal => {
             p.parse_kind = ParseKind::Decimal;
@@ -1803,16 +2038,7 @@ fn build_integer_regex(format: &IntegerFormat) -> Result<RegexPart, JsonError> {
                 .iter()
                 .map(|s| s.character)
                 .collect();
-            let mut regex = String::from("[0-9]");
-            if let Some(pw) = format.parse_width {
-                regex.push_str(&format!("{{{pw}}}"));
-            } else {
-                regex.push('+');
-            }
-            if format.ordinal {
-                regex.push_str("(?:th|st|nd|rd)");
-            }
-            p.regex = regex;
+            p.parse_width = format.parse_width;
         }
         Primary::Sequence => {
             return Err(JsonError::new("D3130", "unsupported numbering sequence"));
@@ -1821,7 +2047,7 @@ fn build_integer_regex(format: &IntegerFormat) -> Result<RegexPart, JsonError> {
     Ok(p)
 }
 
-fn parse_regex_value(part: &RegexPart, value: &str) -> Option<f64> {
+fn parse_date_value(part: &DatePart, value: &str) -> Option<f64> {
     match part.parse_kind {
         ParseKind::Literal => None,
         ParseKind::Letters => {
@@ -1836,7 +2062,10 @@ fn parse_regex_value(part: &RegexPart, value: &str) -> Option<f64> {
             };
             Some(roman_to_decimal(&upper))
         }
-        ParseKind::Words => Some(words_to_number(&value.to_lowercase())),
+        ParseKind::Words => Some(words_to_number_with_values(
+            &value.to_lowercase(),
+            &part.words.as_ref().expect("word matcher").values,
+        )),
         ParseKind::Decimal => {
             let mut digits = value.to_string();
             if part.ordinal {
@@ -1892,5 +2121,150 @@ fn parse_regex_value(part: &RegexPart, value: &str) -> Option<f64> {
             // JS: offsetHours * 60 + offsetMinutes
             Some((offset_hours * 60 + offset_minutes) as f64)
         }
+    }
+}
+
+#[cfg(test)]
+mod scanner_tests {
+    use super::*;
+
+    // Retain the old recognizer only as a test oracle for token boundaries.
+    fn reference(picture: &str, prepared: &PreparedDateTime) -> regex::Regex {
+        let spec = analyse_datetime_picture(picture).unwrap();
+        let mut pattern = String::from("(?i)^");
+        for (source, part) in spec.iter().zip(&prepared.parts) {
+            let token = match part.parse_kind {
+                ParseKind::Literal => {
+                    let Part::Literal(text) = source else {
+                        unreachable!()
+                    };
+                    regex::escape(text)
+                }
+                ParseKind::Letters | ParseKind::NameLookup => "[a-z]+".to_string(),
+                ParseKind::Roman => "[mdclxvi]+".to_string(),
+                ParseKind::Words => {
+                    let mut keys: Vec<_> = part.words.as_ref().unwrap().values.keys().collect();
+                    keys.sort_by(|a, b| b.len().cmp(&a.len()).then(a.cmp(b)));
+                    format!(
+                        "(?:{}|and|[\\-, ])+",
+                        keys.into_iter()
+                            .map(String::as_str)
+                            .collect::<Vec<_>>()
+                            .join("|")
+                    )
+                }
+                ParseKind::Decimal => {
+                    let width = part
+                        .parse_width
+                        .map(|n| format!("{{{n}}}"))
+                        .unwrap_or_else(|| "+".to_string());
+                    format!(
+                        "[0-9]{width}{}",
+                        if part.ordinal { "(?:th|st|nd|rd)" } else { "" }
+                    )
+                }
+                ParseKind::Timezone => format!(
+                    "{}[-+][0-9]+{}",
+                    if part.tz_is_z { "GMT" } else { "" },
+                    part.tz_separator
+                        .map(|c| format!("{}[0-9]+", regex::escape(&c.to_string())))
+                        .unwrap_or_default(),
+                ),
+            };
+            pattern.push('(');
+            pattern.push_str(&token);
+            pattern.push(')');
+        }
+        pattern.push('$');
+        regex::Regex::new(&pattern).unwrap()
+    }
+
+    #[test]
+    fn scanner_preserves_greedy_boundaries() {
+        let mut inputs: Vec<String> = [
+            "20170822",
+            "2017-08-22",
+            "2017ω08Σ22",
+            "2017K08ſ22",
+            "22nd",
+            "22ſt",
+            "2017 +05:30",
+            "2017 GMT-0530",
+            "2017 gmt+5",
+            "fourthousand",
+            "fourthousandthousand",
+            "onehundred",
+            "oneone",
+            "twenty-second August two thousand and seventeen",
+            "fourthousand August 2017",
+            "2017-08-22\n",
+            "2017-08-22 ",
+            "and",
+            "",
+            "---",
+            " , ",
+        ]
+        .into_iter()
+        .map(str::to_string)
+        .collect();
+        let tokens = [
+            "four", "fourth", "thousand", "one", "and", " ", "-", ",", "August", "X", "2017",
+        ];
+        let mut seed = 1_u64;
+        for _ in 0..400 {
+            let mut input = String::new();
+            for _ in 0..6 {
+                seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+                input.push_str(tokens[(seed >> 32) as usize % tokens.len()]);
+            }
+            inputs.push(input);
+        }
+        for picture in [
+            "[Y0001][M01][D01]",
+            "[Y]-[M]-[D]",
+            "[Y0001]Ω[M01]ς[D01]",
+            "[Y0001]k[M01]s[D01]",
+            "[D1o]",
+            "[Y] [Z]",
+            "[Y] [z0001]",
+            "[Y] [z01]",
+            "[Yw]",
+            "[Yw][Mw]",
+            "[Yw]thousand",
+            "[Yw]and",
+            "[Yw] [MNn] [Y]",
+            "[Yw] [MNn] [Yw]",
+            "[YI][MI]",
+            "[Ya][Ma]",
+            "[[[Y]]]",
+        ] {
+            let prepared = PreparedDateTime::new(picture).unwrap();
+            let reference = reference(picture, &prepared);
+            for input in &inputs {
+                let expected = reference.captures(input).map(|caps| {
+                    (1..caps.len())
+                        .map(|i| {
+                            let capture = caps.get(i).unwrap();
+                            capture.start()..capture.end()
+                        })
+                        .collect::<Vec<_>>()
+                });
+                assert_eq!(
+                    prepared.match_parts(input),
+                    expected,
+                    "picture={picture:?}, input={input:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn scanner_handles_long_pictures_and_failed_word_suffixes() {
+        let picture = "[Y1]-".repeat(4096);
+        let input = "1-".repeat(4096);
+        let prepared = PreparedDateTime::new(&picture).unwrap();
+        assert!(prepared.match_parts(&input).is_some());
+        let prepared = PreparedDateTime::new("[Yw]!").unwrap();
+        assert!(prepared.match_parts(&"one ".repeat(4096)).is_none());
     }
 }

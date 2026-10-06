@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::sync::Arc;
 
 use futures::future::BoxFuture;
@@ -22,6 +23,26 @@ pub(super) fn eval_variable(
     functions: &Functions,
     bindings: &Bindings,
 ) -> Result<JsonValue, Error> {
+    if let Some(value) = variable_value(node, input, focus, bindings) {
+        return Ok(value.clone());
+    }
+    let name = node
+        .get("value")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .trim_start_matches('$');
+    if let Some(func) = functions.get(name) {
+        return Ok(JsonValue::Function(func.clone()));
+    }
+    Ok(JsonValue::Undefined)
+}
+
+pub(super) fn variable_value<'a>(
+    node: &Value,
+    input: &'a JsonValue,
+    focus: &'a JsonValue,
+    bindings: &'a Bindings,
+) -> Option<&'a JsonValue> {
     let raw = node
         .get("value")
         .and_then(Value::as_str)
@@ -29,44 +50,40 @@ pub(super) fn eval_variable(
 
     if raw == "$" {
         if node.get("id").and_then(Value::as_str) == Some("$$") {
-            return Ok(unwrap_outer_wrapper(input));
+            return Some(unwrap_outer_wrapper(input));
         }
-        return Ok(unwrap_outer_wrapper(focus));
+        return Some(unwrap_outer_wrapper(focus));
     }
     if raw.is_empty() {
-        return Ok(unwrap_outer_wrapper(focus));
+        return Some(unwrap_outer_wrapper(focus));
     }
 
     if raw == "$$" {
-        return Ok(unwrap_outer_wrapper(input));
+        return Some(unwrap_outer_wrapper(input));
     }
 
     if let Some(value) = bindings.get(raw) {
-        return Ok(value.clone());
+        return Some(value);
     }
 
     let name = raw.trim_start_matches('$');
     if let Some(value) = bindings.get(name) {
-        return Ok(value.clone());
+        return Some(value);
     }
 
-    if let Some(func) = functions.get(name) {
-        return Ok(JsonValue::Function(func.clone()));
-    }
-
-    Ok(JsonValue::Undefined)
+    None
 }
 
 /// Mirrors upstream `evaluateVariable`: the root `$`/`$$` reference returns the
 /// original document. When the document is a plain JSON array the engine wraps
 /// it in a singleton outer-wrapper sequence; unwrap that here so `$` yields the
 /// original array rather than the wrapper.
-fn unwrap_outer_wrapper(value: &JsonValue) -> JsonValue {
+fn unwrap_outer_wrapper(value: &JsonValue) -> &JsonValue {
     match value {
         JsonValue::Array(array) if array.outer_wrapper && array.elements.len() == 1 => {
-            array.elements[0].clone()
+            &array.elements[0]
         }
-        other => other.clone(),
+        other => other,
     }
 }
 
@@ -117,7 +134,9 @@ impl JsonCallable for PartialCallable {
             .focus()
             .map(|focus| focus.input.clone())
             .unwrap_or_else(|| self.captured_focus.clone());
-        let call_ctx = FunctionContext::with_focus(JsonataFocus::new(focus)).with_budget(budget);
+        let mut call_ctx =
+            FunctionContext::with_focus(JsonataFocus::new(focus)).with_budget(budget);
+        call_ctx.frames = ctx.frames.clone();
         self.target.call(call_ctx, merged)
     }
 
@@ -235,7 +254,8 @@ pub(super) fn eval_regex<'a>(
             .ok_or_else(|| Error::new("E2031", "Regex node missing payload"))?;
 
         if let Some(JsonValue::Function(factory)) = bindings.get(CUSTOM_REGEX_FACTORY_BINDING) {
-            let ctx = FunctionContext::with_focus(JsonataFocus::new(focus.clone()));
+            let ctx = FunctionContext::with_focus(JsonataFocus::new(focus.clone()))
+                .with_frames(bindings.frames.clone());
             let args = vec![
                 JsonValue::String(literal.pattern().to_owned()),
                 JsonValue::String(literal.flags().to_owned()),
@@ -296,7 +316,15 @@ pub(super) fn eval_function_with_applyto<'a>(
     bindings: &'a Bindings,
     applyto: &'a JsonValue,
 ) -> BoxFuture<'a, Result<JsonValue, Error>> {
-    eval_function_internal(node, input, focus, functions, bindings, Some(applyto), true)
+    eval_function_internal(
+        node,
+        input,
+        focus,
+        functions,
+        bindings,
+        Some(Cow::Borrowed(applyto)),
+        true,
+    )
 }
 
 fn eval_function_internal<'a>(
@@ -305,7 +333,7 @@ fn eval_function_internal<'a>(
     focus: &'a JsonValue,
     functions: &'a Functions,
     bindings: &'a Bindings,
-    applyto: Option<&'a JsonValue>,
+    applyto: Option<Cow<'a, JsonValue>>,
     drive_thunks: bool,
 ) -> BoxFuture<'a, Result<JsonValue, Error>> {
     Box::pin(async move {
@@ -355,7 +383,8 @@ fn eval_function_internal<'a>(
                 }
             }
             if !has_function_override && raw == "eval" {
-                return eval_eval(node, input, focus, functions, bindings, applyto).await;
+                return eval_eval(node, input, focus, functions, bindings, applyto.as_deref())
+                    .await;
             }
         }
 
@@ -388,13 +417,12 @@ fn eval_function_internal<'a>(
 
         if let Some(signature) = builtin_signature {
             if let Some(context_value) = applyto {
-                args.insert(0, context_value.clone());
+                args.insert(0, context_value.into_owned());
             }
             let validated = signature
                 .validate(args, focus)
                 .map_err(|err| decorate_call_error(err, node, procedure))?;
-            let ctx = FunctionContext::with_focus(JsonataFocus::new(focus.clone()))
-                .with_budget(Some(bindings.budget().clone()));
+            let ctx = call_context(&callable, focus, bindings);
             return finish_call(callable, ctx, validated, node, procedure, drive_thunks).await;
         }
 
@@ -402,15 +430,21 @@ fn eval_function_internal<'a>(
         if let Some(context_value) = applyto {
             // For `lhs ~> $func(...)` the lhs is always prepended as the first
             // argument (matching the JSONata reference engine).
-            args.insert(0, context_value.clone());
+            args.insert(0, context_value.into_owned());
         } else if args.is_empty() {
             if arity.is_none() || arity.unwrap_or(0) > 0 {
                 args.push(focus.clone());
             }
         }
 
-        let ctx = FunctionContext::with_focus(JsonataFocus::new(focus.clone()))
-            .with_budget(Some(bindings.budget().clone()));
+        if let Some((picture, prepared)) = node.prepared_datetime() {
+            if let Some(result) =
+                crate::registry::call_prepared_datetime(&callable, &args, picture, prepared)
+            {
+                return result.map_err(|err| decorate_call_error(err, node, procedure));
+            }
+        }
+        let ctx = call_context(&callable, focus, bindings);
         finish_call(callable, ctx, args, node, procedure, drive_thunks).await
     })
 }
@@ -431,6 +465,22 @@ fn decorate_call_error(err: crate::types::JsonError, node: &Value, procedure: &V
 
 /// Invokes a callable, driving tail thunks only at ordinary call sites.
 /// A tail step returns its thunk for the outer trampoline to drive iteratively.
+fn call_context(
+    callable: &JsonFunction,
+    focus: &JsonValue,
+    bindings: &Bindings,
+) -> FunctionContext {
+    let ctx = if super::lambda::needs_call_focus(callable)
+        && crate::registry::needs_call_focus(callable)
+    {
+        FunctionContext::with_focus(JsonataFocus::new(focus.clone()))
+    } else {
+        FunctionContext::empty()
+    };
+    ctx.with_budget(Some(bindings.budget().clone()))
+        .with_frames(bindings.frames.clone())
+}
+
 fn finish_call<'a>(
     callable: JsonFunction,
     ctx: FunctionContext,
@@ -775,7 +825,16 @@ pub(super) fn eval_apply<'a>(
         }
 
         if rhs.get("type").and_then(Value::as_str) == Some("function") {
-            return eval_function_with_applyto(rhs, input, focus, functions, bindings, &base).await;
+            return eval_function_internal(
+                rhs,
+                input,
+                focus,
+                functions,
+                bindings,
+                Some(Cow::Owned(base)),
+                true,
+            )
+            .await;
         }
 
         let candidate = eval(rhs, input, &base, functions, bindings).await?;
@@ -791,8 +850,7 @@ pub(super) fn eval_apply<'a>(
                         },
                     ))));
                 }
-                let ctx = FunctionContext::with_focus(JsonataFocus::new(base.clone()))
-                    .with_budget(Some(bindings.budget().clone()));
+                let ctx = call_context(&callable, &base, bindings);
                 callable
                     .call_forced(ctx, vec![base])
                     .await

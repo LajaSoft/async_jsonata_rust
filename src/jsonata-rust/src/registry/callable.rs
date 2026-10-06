@@ -4,22 +4,40 @@ use crate::types::{FunctionContext, JsonCallable, JsonError, JsonValue};
 
 #[derive(Clone)]
 pub(super) struct BuiltinCallable {
+    call_focus: bool,
     arity: Option<usize>,
-    handler: fn(&[JsonValue]) -> Result<JsonValue, JsonError>,
+    pub(super) handler: fn(&[JsonValue]) -> Result<JsonValue, JsonError>,
     async_handler: Option<
         fn(FunctionContext, &[JsonValue]) -> BoxFuture<'static, Result<JsonValue, JsonError>>,
     >,
 }
 
 impl BuiltinCallable {
+    pub(super) fn needs_call_focus(&self) -> bool {
+        self.call_focus
+    }
+
     pub(super) fn sync_fn(
         arity: Option<usize>,
         handler: fn(&[JsonValue]) -> Result<JsonValue, JsonError>,
     ) -> Self {
         Self {
+            call_focus: true,
             arity,
             handler,
             async_handler: None,
+        }
+    }
+
+    /// For handlers whose results cannot be callable thunks. Other handlers keep
+    /// the focus available for both invocation and the tail-call trampoline.
+    pub(super) fn sync_fn_without_focus(
+        arity: Option<usize>,
+        handler: fn(&[JsonValue]) -> Result<JsonValue, JsonError>,
+    ) -> Self {
+        Self {
+            call_focus: false,
+            ..Self::sync_fn(arity, handler)
         }
     }
 
@@ -31,6 +49,7 @@ impl BuiltinCallable {
         ) -> BoxFuture<'static, Result<JsonValue, JsonError>>,
     ) -> Self {
         Self {
+            call_focus: true,
             arity,
             handler: |_| Ok(JsonValue::Undefined),
             async_handler: Some(handler),

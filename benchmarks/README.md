@@ -20,15 +20,21 @@ Outputs:
 - `results/progress.json`: progress during the run.
 - `results/rust-version.txt`: compiler version.
 
-The timed operation is **parse + evaluate**, not evaluation of a cached AST.
+Each fixture has separate **parse** and **eval** rows for both engines.
+Parse measures expression preparation, including compiled regexes and constant
+date masks. Eval repeatedly evaluates a prepared expression; its preparation
+is outside the timer. Expected parse errors are included in parse statistics;
+eval is unavailable when parsing fails. Runtime errors are checked in eval.
 Input conversion, evaluator construction, JSON serialization, process startup
 and IPC are outside Rust timing. JS prepares input/bindings before timing and
 awaits the official async implementation. Rust calls the public synchronous
 facade over the async evaluator. No custom function is registered.
 
-Each case has a warmup of 5 iterations and a single-iteration calibration.
-The slower engine determines a common iteration count, targeting 10 ms per
-batch, clamped to 3–10,000 iterations. Both engines use 5 measured batches.
+Each engine and stage is calibrated independently, targeting 10 ms per batch,
+clamped to 3–100,000 iterations. Calibration is repeated when its measured batch
+is shorter than 80% of the target. The expression used for the final measurement
+receives 5 warmup iterations before its 5 measured batches. Raw iteration counts
+and batch durations are recorded separately for each engine.
 Long cases may exceed the target. Per-test time is the arithmetic mean of batch
 microseconds per iteration. Engines run sequentially; their order alternates by
 case. The result is a local measurement, not a claim about every deployment.
@@ -41,9 +47,10 @@ ratio    = mean_js / mean_rust
 percent  = (mean_js - mean_rust) / mean_js * 100
 ```
 
-The report shows the arithmetic mean and median across each of these per-test
+The English report shows separate parse/eval arithmetic means and medians across these per-test
 metrics. Each case has equal weight, independent of its iteration count.
-Positive difference/percentage and a ratio above 1 favor Rust.
+Positive difference/percentage and a ratio above 1 favor Rust. Stage filtering,
+case search, sortable columns, and raw samples are available in the HTML.
 
 Correctness is checked against fixture values, undefined results or expected
 error codes and messages when supplied. Arrays are compared as multisets only when the fixture requests
@@ -54,6 +61,10 @@ measured with JS and shown as unsupported for Rust. The fixture-specific
 `depth` and `timelimit` controls are not applied. Worker requests have a process
 timeout (at least 20 seconds, adjusted for slow batches); a worker is restarted
 after a timeout or crash. The benchmark never substitutes JS for Rust.
+A `noop` control records timer/loop overhead for both workers. It does not parse
+or evaluate inside the timer, and its time is never subtracted from results.
+JavaScript parse timing uses a synchronous loop; eval awaits the engine directly.
+Outcome wrappers and error serialization are outside measured loops.
 
 Verification covers:
 

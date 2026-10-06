@@ -39,6 +39,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .map(|args| args.iter().map(JsonValue::from_serde_json).collect())
             .unwrap_or_default();
         let run = || match mode {
+            "noop" => Ok(JsonValue::Undefined),
             "call" => match prepared_callable.as_ref() {
                 Some(Ok(JsonValue::Function(function))) => {
                     futures::executor::block_on(function.call_forced(

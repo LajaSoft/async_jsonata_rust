@@ -13,9 +13,6 @@ const median = (values) => {
 };
 const escape = (value) =>
   String(value)
-    .replace(/[ \t]+$/gm, (whitespace) =>
-      Array.from(whitespace, (c) => (c === " " ? "&#32;" : "&#9;")).join(""),
-    )
     .replace(
       /[&<>"']/g,
       (c) =>
@@ -26,7 +23,11 @@ const escape = (value) =>
           '"': "&quot;",
           "'": "&#39;",
         })[c],
-    );
+    )
+    .replace(/[ \t]+$/gm, whitespace =>
+      Array.from(whitespace, c => c === " " ? "&#32;" : "&#9;").join(""),
+    )
+    .replace(/\t/g, "&#9;");
 function equal(a, b, unordered = false) {
   if (Array.isArray(a) !== Array.isArray(b)) return false;
   if (Array.isArray(a) && Array.isArray(b) && unordered) {
@@ -79,9 +80,22 @@ function passes(spec, outcome) {
 async function jsWorker() {
   for await (const line of readline.createInterface({ input: process.stdin })) {
     const r = JSON.parse(line);
+    const mode = r.mode ?? "full";
+    let prepared, preparationError;
+    if (mode === "eval-sync") {
+      try { prepared = jsonata(r.expr); }
+      catch (error) { preparationError = error; }
+    }
+    const invoke = () => {
+      if (preparationError) throw preparationError;
+      if (mode === "noop") return undefined;
+      if (mode === "parse") return jsonata(r.expr);
+      return (prepared ?? jsonata(r.expr)).evaluate(r.data, r.bindings);
+    };
     const run = async (captureMetadata = false) => {
       try {
-        const v = await jsonata(r.expr).evaluate(r.data, r.bindings);
+        const value = await invoke();
+        const v = mode === "parse" ? undefined : value;
         return v === undefined ? { undefined: true } : { value: v };
       } catch (error) {
         if (!error.code) throw error;
@@ -100,7 +114,17 @@ async function jsWorker() {
     const samples_us = [];
     for (let s = 0; s < r.samples; s++) {
       const start = process.hrtime.bigint();
-      for (let i = 0; i < r.iterations; i++) await run();
+      if (mode === "parse" || mode === "noop") {
+        for (let i = 0; i < r.iterations; i++) {
+          try { invoke(); }
+          catch (error) { if (!error.code || error.code !== outcome.code) throw error; }
+        }
+      } else {
+        for (let i = 0; i < r.iterations; i++) {
+          try { await invoke(); }
+          catch (error) { if (!error.code || error.code !== outcome.code) throw error; }
+        }
+      }
       samples_us.push(
         Number(process.hrtime.bigint() - start) / 1000 / r.iterations,
       );
@@ -167,6 +191,26 @@ class Worker {
     this.child?.kill();
   }
 }
+async function measureCalibrated(worker, request, config, pilot) {
+  if (pilot.outcome.failure) return pilot;
+  let estimate = mean(pilot.samples_us);
+  let iterations = config.minIterations;
+  const targetUs = config.targetMs * 1000;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    iterations = Number.isFinite(estimate) && estimate > 0
+      ? Math.min(config.maxIterations, Math.max(config.minIterations, Math.ceil(targetUs / estimate)))
+      : config.minIterations;
+    const probe = await worker.request({...request, warmup: config.warmup, iterations, samples: 1},
+      Math.max(20000, iterations * (estimate || 1) / 1000 * 5));
+    if (probe.outcome.failure) return probe;
+    estimate = mean(probe.samples_us);
+    if (estimate * iterations >= targetUs * 0.8 || iterations === config.maxIterations) break;
+  }
+  const measured = await worker.request({...request, warmup: config.warmup, iterations, samples: config.samples},
+    Math.max(20000, iterations * estimate * config.samples / 1000 * 5));
+  return {...measured, iterations, batches_ms: measured.samples_us.map(us => us * iterations / 1000)};
+}
+
 function loadCases(root) {
   const datasets = Object.fromEntries(
     fs
@@ -212,27 +256,35 @@ function loadCases(root) {
   return cases;
 }
 function report(result) {
-  const valid = result.rows.filter((r) => r.comparable);
-  const stats = (key) => ({
-    mean: mean(valid.map((r) => r[key])),
-    median: median(valid.map((r) => r[key])),
-  });
+  for (const row of result.rows) {
+    if (row.stage !== "eval") continue;
+    const unavailable = engine => engine.outcome.failure === "Evaluation unavailable: expression did not parse";
+    if (unavailable(row.rust) || unavailable(row.js)) {
+      const label = (engine, passed) => unavailable(engine) ? "N/A (parse failed)" : passed ? "OK" : "FAIL";
+      row.status = `Rust: ${label(row.rust, row.rustPass)}; JS: ${label(row.js, row.jsPass)}`;
+    }
+  }
+  const fmt = n => Number.isFinite(n) ? n.toFixed(3) : "—";
+  const stages = ["parse", "eval"];
   result.summary = {
-    total: result.rows.length,
-    comparable: valid.length,
-    ratio: stats("ratio"),
-    delta_us: stats("delta_us"),
-    percent: stats("percent"),
+    total: new Set(result.rows.map(r => r.id)).size,
+    stages: Object.fromEntries(stages.map(stage => {
+      const rows = result.rows.filter(r => r.stage === stage && r.comparable);
+      const stats = key => ({mean: mean(rows.map(r => r[key])), median: median(rows.map(r => r[key]))});
+      return [stage, {comparable: rows.length, ratio: stats("ratio"), delta_us: stats("delta_us"), percent: stats("percent")}];
+    })),
   };
-  const fmt = (n) => (Number.isFinite(n) ? n.toFixed(3) : "—");
-  const rows = result.rows
-    .map(
-      (r) =>
-        `<tr><td>${escape(r.id)}</td><td>${escape(r.status)}</td><td>${fmt(r.rust_us)}</td><td>${fmt(r.js_us)}</td><td>${fmt(r.delta_us)}</td><td>${fmt(r.percent)}</td><td>${fmt(r.ratio)}</td><td>${r.iterations}</td><td><details><summary>Expression / outcomes</summary><pre>${escape(r.expr)}\nRust: ${escape(JSON.stringify(r.rust.outcome))}\nJS: ${escape(JSON.stringify(r.js.outcome))}</pre></details></td></tr>`,
-    )
-    .join("");
-  return `<!doctype html><html lang="ru"><meta charset="utf-8"><title>JSONata Rust / JS benchmark</title><style>body{font:15px system-ui;margin:30px;background:#101827;color:#e4eaf4}h1{color:#70d8cc}.cards{display:flex;gap:24px;flex-wrap:wrap}.cards p{background:#213148;padding:20px;border-radius:12px}table{border-collapse:collapse;width:100%;font-size:13px}th,td{padding:9px;border-bottom:1px solid #33445c;text-align:left}th{position:sticky;top:0;background:#213148;cursor:pointer}pre{white-space:pre-wrap;max-width:600px}input{padding:12px;width:400px;margin:20px 0}small{color:#bac8dc}</style><h1>JSONata: Rust vs JavaScript</h1><p>${escape(result.date)} · Rust ${escape(result.rustVersion)} · Node ${escape(result.nodeVersion)} · JSONata ${escape(result.jsonataVersion)}</p><p>${escape(result.cpu)} · ${escape(result.platform)} · Rust release</p><div class="cards"><p>Сравнимые тесты<br><b>${valid.length} / ${result.rows.length}</b></p><p>JS / Rust, медиана<br><b>${fmt(result.summary.ratio.median)}×</b></p><p>JS / Rust, среднее<br><b>${fmt(result.summary.ratio.mean)}×</b></p><p>Разница JS − Rust<br>медиана ${fmt(result.summary.delta_us.median)} µs<br>среднее ${fmt(result.summary.delta_us.mean)} µs</p><p>Ускорение Rust: (JS − Rust) / JS<br>медиана ${fmt(result.summary.percent.median)}%<br>среднее ${fmt(result.summary.percent.mean)}%</p></div><p>Полный цикл: parse + evaluate; вход и bindings подготовлены заранее. Прогрев: ${result.config.warmup}. ${result.config.samples} серий с целевой длительностью ${result.config.targetMs} мс на движок (адаптивно, ${result.config.minIterations}–${result.config.maxIterations} повторов). Среднее время теста = среднее времён серий. Отношение &gt; 1 означает, что Rust быстрее. Каждый корректный тест имеет одинаковый вес в общей статистике; ожидаемые ошибки включены. Несовпадения, таймауты, неподдерживаемые UTF-16-суррогаты показаны ниже и исключены из агрегатов. Числа сравниваются точно; различия в последних разрядах float тоже исключены. depth/timelimit из fixtures не применяются; внешний лимит запроса защищает от зависаний. Rust использует синхронный фасад async evaluator, JS await. Время сериализации, IPC и запуска процессов исключено. Последовательные измерения, чередование порядка движков по тестам. Это локальный прогон, результаты зависят от нагрузки машины.</p><input id="filter" placeholder="Поиск теста или статуса"><table><thead><tr>${["Тест", "Статус", "Rust µs", "JS µs", "JS − Rust µs", "Rust быстрее %", "JS / Rust ×", "Повторов / серия", "Подробности"].map((x) => `<th>${x}</th>`).join("")}</tr></thead><tbody>${rows}</tbody></table><script>const body=document.querySelector('tbody');document.querySelector('#filter').oninput=e=>{for(const r of body.rows)r.hidden=!r.textContent.toLowerCase().includes(e.target.value.toLowerCase())};document.querySelectorAll('th').forEach((h,i)=>{let asc=true;h.onclick=()=>{const rs=[...body.rows];rs.sort((a,b)=>{const x=a.cells[i].textContent,y=b.cells[i].textContent;return (i>1&&i<8?parseFloat(x)-parseFloat(y):x.localeCompare(y))*(asc?1:-1)});rs.forEach(r=>body.append(r));asc=!asc}})</script></html>`;
+  const cards = stages.map(stage => {
+    const s = result.summary.stages[stage];
+    return `<p><b>${stage === "parse" ? "Parse" : "Evaluate"}</b><br>Comparable cases: ${s.comparable} / ${result.summary.total}<br>JS / Rust: median ${fmt(s.ratio.median)}×, mean ${fmt(s.ratio.mean)}×<br>JS − Rust: median ${fmt(s.delta_us.median)} µs, mean ${fmt(s.delta_us.mean)} µs<br>Rust speedup: median ${fmt(s.percent.median)}%, mean ${fmt(s.percent.mean)}%</p>`;
+  }).join("");
+  const control = result.harness
+    ? `<p><b>Harness control (noop)</b><br>Rust ${fmt(result.harness.rust.mean_us)} µs<br>JS ${fmt(result.harness.js.mean_us)} µs<br>Included in raw timings; never subtracted.</p>`
+    : "";
+  const rows = result.rows.map(r => `<tr><td>${escape(r.id)}</td><td>${escape(r.stage)}</td><td>${escape(r.status)}</td><td>${fmt(r.rust_us)}</td><td>${fmt(r.js_us)}</td><td>${fmt(r.delta_us)}</td><td>${fmt(r.percent)}</td><td>${fmt(r.ratio)}</td><td>${r.iterations.rust ?? r.iterations} / ${r.iterations.js ?? r.iterations}</td><td><details><summary>Expression / outcomes / samples</summary><pre>${escape(r.expr)}\nRust: ${escape(JSON.stringify(r.rust))}\nJS: ${escape(JSON.stringify(r.js))}</pre></details></td></tr>`).join("");
+  return `<!doctype html><html lang="en"><meta charset="utf-8"><title>JSONata Rust / JS benchmark</title><style>body{font:15px system-ui;margin:30px;background:#101827;color:#e4eaf4}h1{color:#70d8cc}.cards{display:flex;gap:24px;flex-wrap:wrap}.cards p{background:#213148;padding:20px;border-radius:12px}table{border-collapse:collapse;width:100%;font-size:13px}th,td{padding:9px;border-bottom:1px solid #33445c;text-align:left}th{position:sticky;top:0;background:#213148;cursor:pointer}pre{white-space:pre-wrap;max-width:600px}input,select{padding:12px;margin:20px 8px 20px 0}input{width:400px}</style><h1>JSONata: Rust vs JavaScript</h1><p>${escape(result.date)} · Rust ${escape(result.rustVersion)} · Node ${escape(result.nodeVersion)} · JSONata ${escape(result.jsonataVersion)}</p><p>${escape(result.cpu)} · ${escape(result.platform)} · Rust release</p><div class="cards">${cards}${control}</div><p>Parse measures expression preparation, including compiled regexes and constant date masks. Evaluate measures a prepared expression; preparation is outside the timer. Input and bindings are prepared in advance. Warmup: ${result.config.warmup}. ${result.config.samples} batches target ${result.config.targetMs} ms per engine and stage, using ${result.config.minIterations}–${result.config.maxIterations} iterations. Test times are arithmetic means of batch times. Each engine is calibrated independently; the measured expression is warmed before timing. Raw batch durations are included in Details. Engines run sequentially, alternating order by case. Rust uses its synchronous facade; JavaScript awaits evaluation. Serialization, IPC, and process startup are excluded. Each comparable case has equal weight within its stage. A JS / Rust ratio above 1 favors Rust. Expected parse errors are included in parse statistics; evaluation is unavailable when parsing fails. Evaluation outcomes are checked against fixture results or expected errors. Numbers are compared exactly; float differences, unsupported UTF-16 surrogates, mismatches, and worker failures are excluded from the respective stage statistics. Fixture depth/timelimit controls are not applied; worker requests have external timeouts. Local results depend on machine load.</p><input id="filter" placeholder="Search case or status"><select id="stage"><option value="">All stages</option><option value="parse">Parse</option><option value="eval">Evaluate</option></select><table><thead><tr>${["Case", "Stage", "Status", "Rust µs", "JS µs", "JS − Rust µs", "Rust speedup %", "JS / Rust ×", "Iterations Rust / JS", "Details"].map((x,i) => `<th data-numeric="${i >= 3 && i <= 7}">${x}</th>`).join("")}</tr></thead><tbody>${rows}</tbody></table><script>const body=document.querySelector('tbody'),filter=document.querySelector('#filter'),stage=document.querySelector('#stage');function refresh(){for(const r of body.rows)r.hidden=!(r.textContent.toLowerCase().includes(filter.value.toLowerCase())&&(!stage.value||r.cells[1].textContent===stage.value))}filter.oninput=refresh;stage.onchange=refresh;document.querySelectorAll('th').forEach((h,i)=>{let asc=true;h.onclick=()=>{const rs=[...body.rows];rs.sort((a,b)=>{const x=a.cells[i].textContent,y=b.cells[i].textContent;if(h.dataset.numeric!=='true')return x.localeCompare(y)*(asc?1:-1);const nx=parseFloat(x),ny=parseFloat(y);if(!Number.isFinite(nx))return Number.isFinite(ny)?1:0;if(!Number.isFinite(ny))return -1;return (nx-ny)*(asc?1:-1)});rs.forEach(r=>body.append(r));asc=!asc}})</script></html>`;
 }
+
 async function main() {
   if (process.argv.includes("--self-test")) {
     assert.equal(mean([1, 2, 9]), 4);
@@ -265,6 +317,7 @@ async function main() {
       rows: [
         {
           comparable: true,
+          stage: "parse",
           ratio: 2,
           delta_us: 5,
           percent: 50,
@@ -279,7 +332,42 @@ async function main() {
       config: {},
     };
     assert(report(r).includes("&lt;test&gt;"));
-    assert.equal(r.summary.ratio.mean, 2);
+    assert.equal(r.summary.stages.parse.ratio.mean, 2);
+    const calibrationConfig = {warmup: 5, samples: 5, targetMs: 10, minIterations: 3, maxIterations: 100000};
+    const fakeWorker = us => ({request: async request => {
+      assert.equal(request.warmup, 5);
+      return {outcome: {undefined: true}, samples_us: Array(request.samples).fill(us)};
+    }});
+    const fast = await measureCalibrated(fakeWorker(1), {}, calibrationConfig, {outcome: {undefined: true}, samples_us: [1000]});
+    const slow = await measureCalibrated(fakeWorker(100), {}, calibrationConfig, {outcome: {undefined: true}, samples_us: [1000]});
+    assert.equal(fast.iterations, 10000);
+    assert.equal(slow.iterations, 100);
+    assert.deepEqual(fast.batches_ms, [10, 10, 10, 10, 10]);
+    r.rows.push({...r.rows[0], stage: "eval", ratio: 4});
+    const html = report(r);
+    assert.equal(r.summary.stages.eval.ratio.mean, 4);
+    assert.equal(r.summary.stages.parse.ratio.mean, 2);
+    assert(html.includes('lang="en"'));
+    assert(!/[А-Яа-яЁё]/u.test(html));
+    new (require("node:vm").Script)(html.match(/<script>([\s\S]*?)<\/script>/)[1]);
+    const worker = new Worker(process.execPath, [__filename, "--worker"]);
+    try {
+      const request = {expr: "1 + 2", bindings: {}, warmup: 1, iterations: 2, samples: 2};
+      const parse = await worker.request({...request, mode: "parse"}, 20000);
+      const evaluate = await worker.request({...request, mode: "eval-sync"}, 20000);
+      assert.deepEqual(parse.outcome, {undefined: true});
+      assert.deepEqual(evaluate.outcome, {value: 3});
+      assert.equal(parse.samples_us.length, 2);
+      assert.equal(evaluate.samples_us.length, 2);
+      const runtimeError = await worker.request({...request, expr: '$error("test")', mode: "parse"}, 20000);
+      assert.deepEqual(runtimeError.outcome, {undefined: true});
+      const invalid = await worker.request({...request, expr: "(", mode: "parse"}, 20000);
+      assert(invalid.outcome.code);
+      const runtimeFailure = await worker.request({...request, expr: '$error("test")', mode: "eval-sync"}, 20000);
+      assert.equal(runtimeFailure.outcome.code, "D3137");
+      const noop = await worker.request({...request, mode: "noop"}, 20000);
+      assert.deepEqual(noop.outcome, {undefined: true});
+    } finally {worker.close();}
     console.log("Benchmark self-tests passed");
     return;
   }
@@ -288,7 +376,7 @@ async function main() {
     samples: 5,
     targetMs: 10,
     minIterations: 3,
-    maxIterations: 10000,
+    maxIterations: 100000,
   };
   const root = path.resolve("src/jsonata/test/test-suite");
   const cases = loadCases(root);
@@ -311,102 +399,90 @@ async function main() {
     rows: [],
   };
   try {
+    result.harness = {};
+    for (const [name, worker] of [["rust", rust], ["js", js]]) {
+      const control = await worker.request({expr: "1", bindings: {}, mode: "noop", warmup: 100, iterations: 100000, samples: config.samples}, 20000);
+      result.harness[name] = {...control, mean_us: mean(control.samples_us)};
+    }
     for (const [index, c] of cases.entries()) {
       // serde_json cannot represent lone UTF-16 surrogates. Never silently repair fixtures.
       const incompatible = hasLoneSurrogate(c.request);
-      let iterations = 0,
-        r,
-        j;
-      {
-        const skipped = {
-          outcome: {
-            failure: "lone UTF-16 surrogate unsupported by Rust JSON",
-          },
-          samples_us: [],
-        };
-        const workers = incompatible
-          ? [js]
-          : index % 2
-            ? [js, rust]
-            : [rust, js];
-        const pilot = new Map();
-        for (const w of workers)
-          pilot.set(
-            w,
-            await w.request(
-              {
-                ...c.request,
-                warmup: config.warmup,
-                iterations: 1,
-                samples: 1,
-              },
-              20000,
-            ),
-          );
-        const slowest = Math.max(
-          ...[...pilot.values()].flatMap((v) => v.samples_us),
-        );
-        iterations =
-          Number.isFinite(slowest) && slowest > 0
-            ? Math.min(
-                config.maxIterations,
-                Math.max(
-                  config.minIterations,
-                  Math.ceil((config.targetMs * 1000) / slowest),
-                ),
-              )
-            : config.minIterations;
-        const measured = new Map();
-        for (const w of workers) {
-          const p = pilot.get(w);
-          measured.set(
-            w,
-            p.outcome.failure
-              ? p
-              : await w.request(
-                  {
-                    ...c.request,
-                    warmup: 0,
-                    iterations,
-                    samples: config.samples,
-                  },
-                  Math.max(
-                    20000,
-                    ((iterations * slowest * config.samples) / 1000) * 5,
-                  ),
-                ),
-          );
+      const parseAvailable = new Map();
+      for (const stage of ["parse", "eval"]) {
+        const mode = stage === "parse" ? "parse" : "eval-sync";
+        let r, j;
+        {
+          const skipped = {
+            outcome: {
+              failure: "lone UTF-16 surrogate unsupported by Rust JSON",
+            },
+            samples_us: [],
+          };
+          const workers = incompatible
+            ? [js]
+            : index % 2
+              ? [js, rust]
+              : [rust, js];
+          const pilot = new Map();
+          for (const w of workers) {
+            if (stage === "eval" && parseAvailable.get(w) === false) {
+              pilot.set(w, {outcome: {failure: "Evaluation unavailable: expression did not parse"}, samples_us: []});
+              continue;
+            }
+            pilot.set(
+              w,
+              await w.request(
+                {
+                  ...c.request,
+                  mode,
+                  warmup: config.warmup,
+                  iterations: 1,
+                  samples: 1,
+                },
+                20000,
+              ),
+            );
+            if (stage === "parse") parseAvailable.set(w, pilot.get(w).outcome.undefined === true);
+          }
+          const measured = new Map();
+          for (const w of workers) {
+            measured.set(w, await measureCalibrated(w, {...c.request, mode}, config, pilot.get(w)));
+          }
+          r = incompatible ? skipped : measured.get(rust);
+          j = measured.get(js);
         }
-        r = incompatible ? skipped : measured.get(rust);
-        j = measured.get(js);
+        const stagePasses = outcome => stage === "parse"
+          ? outcome.undefined === true || (Boolean(outcome.code) && passes(c.spec, outcome))
+          : passes(c.spec, outcome);
+        const rustPass = stagePasses(r.outcome),
+          jsPass = stagePasses(j.outcome);
+        const comparable =
+          rustPass &&
+          jsPass &&
+          r.samples_us.length > 0 &&
+          j.samples_us.length > 0;
+        const rust_us = r.samples_us.length ? mean(r.samples_us) : null,
+          js_us = j.samples_us.length ? mean(j.samples_us) : null;
+        result.rows.push({
+          id: c.id,
+          stage,
+          expr: c.request.expr,
+          iterations: {rust: r.iterations ?? 0, js: j.iterations ?? 0},
+          rust: r,
+          js: j,
+          rustPass,
+          jsPass,
+          comparable,
+          status: comparable
+            ? "OK"
+            : `Rust: ${rustPass ? "OK" : "FAIL"}; JS: ${jsPass ? "OK" : "FAIL"}`,
+          rust_us,
+          js_us,
+          delta_us: comparable ? js_us - rust_us : null,
+          ratio: comparable ? js_us / rust_us : null,
+          percent: comparable ? ((js_us - rust_us) / js_us) * 100 : null,
+        });
       }
-      const rustPass = passes(c.spec, r.outcome),
-        jsPass = passes(c.spec, j.outcome);
-      const comparable =
-        rustPass &&
-        jsPass &&
-        r.samples_us.length > 0 &&
-        j.samples_us.length > 0;
-      const rust_us = r.samples_us.length ? mean(r.samples_us) : null,
-        js_us = j.samples_us.length ? mean(j.samples_us) : null;
-      result.rows.push({
-        id: c.id,
-        expr: c.request.expr,
-        iterations,
-        rust: r,
-        js: j,
-        rustPass,
-        jsPass,
-        comparable,
-        status: comparable
-          ? "OK"
-          : `Rust: ${rustPass ? "OK" : "FAIL"}; JS: ${jsPass ? "OK" : "FAIL"}`,
-        rust_us,
-        js_us,
-        delta_us: comparable ? js_us - rust_us : null,
-        ratio: comparable ? js_us / rust_us : null,
-        percent: comparable ? ((js_us - rust_us) / js_us) * 100 : null,
-      });
       if ((index + 1) % 100 === 0)
         console.log(`${index + 1}/${cases.length} ${c.id}`);
       fs.writeFileSync(

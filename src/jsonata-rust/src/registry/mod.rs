@@ -6,10 +6,19 @@ mod callable;
 mod common;
 mod core;
 mod datetime;
+pub(crate) use datetime::call_prepared as call_prepared_datetime;
 mod errors;
 mod math;
 mod regex;
 mod strings;
+
+pub(crate) fn needs_call_focus(function: &JsonFunction) -> bool {
+    function
+        .as_callable()
+        .as_any()
+        .downcast_ref::<callable::BuiltinCallable>()
+        .is_none_or(callable::BuiltinCallable::needs_call_focus)
+}
 
 /// Create a registry of all built-in functions.
 ///

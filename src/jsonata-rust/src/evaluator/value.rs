@@ -30,20 +30,20 @@ pub(super) fn upsert_object_property(object: &mut JsonObject, key: String, value
     object.0.push((key, value));
 }
 
-pub(super) fn materialize_value(value: &JsonValue) -> JsonValue {
+pub(super) fn materialize_value(value: &mut JsonValue) {
     match value {
         JsonValue::Array(array) => {
-            let elements = array.elements.iter().map(materialize_value).collect();
-            JsonValue::Array(JsonArray::new(elements, false, array.outer_wrapper))
+            array.is_sequence = false;
+            for element in &mut array.elements {
+                materialize_value(element);
+            }
         }
         JsonValue::Object(JsonObject(entries)) => {
-            let mut out = Vec::with_capacity(entries.len());
-            for (key, item) in entries {
-                out.push((key.clone(), materialize_value(item)));
+            for (_, item) in entries {
+                materialize_value(item);
             }
-            JsonValue::Object(JsonObject(out))
         }
-        other => other.clone(),
+        _ => {}
     }
 }
 

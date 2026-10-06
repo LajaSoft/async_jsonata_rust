@@ -96,9 +96,22 @@ impl Drop for LambdaDepthGuard {
 impl JsonCallable for LambdaCallable {
     fn call(
         &self,
-        ctx: FunctionContext,
+        mut ctx: FunctionContext,
         args: Vec<JsonValue>,
     ) -> BoxFuture<'static, Result<JsonValue, JsonError>> {
+        let call_scope = if ctx
+            .frames
+            .as_ref()
+            .and_then(std::sync::Weak::upgrade)
+            .is_none()
+            && self.captured_bindings.frames.upgrade().is_none()
+        {
+            let scope = Arc::new(super::FrameScope::default());
+            ctx = ctx.with_frames(Arc::downgrade(&scope));
+            Some(scope)
+        } else {
+            None
+        };
         let depth_guard = match LambdaDepthGuard::enter(self.captured_bindings.budget()) {
             Ok(guard) => guard,
             Err(err) => return Box::pin(async move { Err(err) }),
@@ -121,7 +134,10 @@ impl JsonCallable for LambdaCallable {
             args
         };
 
-        let mut call_bindings = self.captured_bindings.as_ref().clone();
+        let mut call_bindings = Bindings::child(Arc::clone(&self.captured_bindings));
+        if let Some(frames) = &ctx.frames {
+            call_bindings.frames = frames.clone();
+        }
         // Overlay the shared let-rec frame so sibling functions defined later in
         // the same block become visible (mutual recursion / forward reference).
         if let Some(frame) = &self.shared_frame {
@@ -171,7 +187,10 @@ impl JsonCallable for LambdaCallable {
             // re-calling into this method) would instead recurse once per tail
             // step and blow the stack on deep or infinite tail recursion.
             let value = result.map_err(error_to_json_error)?;
-            Ok(value)
+            Ok(match call_scope {
+                Some(scope) => scope.own_result(value),
+                None => value,
+            })
         })
     }
 
@@ -216,14 +235,20 @@ pub(super) fn eval_lambda(
         .and_then(Value::as_signature)
         .and_then(|signature| signature.parsed.clone());
 
+    let captured_input = Arc::new(input.clone());
+    let captured_focus = if std::ptr::eq(input, focus) {
+        Arc::clone(&captured_input)
+    } else {
+        Arc::new(focus.clone())
+    };
     let callable = LambdaCallable {
         arg_names: arg_names.into(),
         body: Arc::new(body),
         is_thunk: node.get("thunk").and_then(Value::as_bool).unwrap_or(false),
         recursive_name: None,
         signature,
-        captured_input: Arc::new(input.clone()),
-        captured_focus: Arc::new(focus.clone()),
+        captured_input,
+        captured_focus,
         captured_bindings: Arc::new(bindings.clone()),
         functions: Arc::clone(functions),
         shared_frame: None,
@@ -233,15 +258,17 @@ pub(super) fn eval_lambda(
 }
 
 pub(super) fn bind_recursive_name(function: &JsonFunction, name: &str) -> Option<JsonFunction> {
-    let lambda = function
-        .as_callable()
+    let lambda = super::frames::raw_callable(function)
         .as_any()
         .downcast_ref::<LambdaCallable>()?;
 
     let mut rebound = lambda.clone();
     rebound.recursive_name = Some(name.to_owned());
 
-    Some(JsonFunction::new(Arc::new(rebound)))
+    Some(super::frames::preserve_owner(
+        function,
+        JsonFunction::new(Arc::new(rebound)),
+    ))
 }
 
 /// Re-binds a lambda so it captures the given shared let-rec frame. Returns
@@ -251,15 +278,17 @@ pub(super) fn attach_shared_frame(
     function: &JsonFunction,
     frame: &Arc<RwLock<HashMap<String, JsonValue>>>,
 ) -> Option<JsonFunction> {
-    let lambda = function
-        .as_callable()
+    let lambda = super::frames::raw_callable(function)
         .as_any()
         .downcast_ref::<LambdaCallable>()?;
 
     let mut rebound = lambda.clone();
     rebound.shared_frame = Some(Arc::clone(frame));
 
-    Some(JsonFunction::new(Arc::new(rebound)))
+    Some(super::frames::preserve_owner(
+        function,
+        JsonFunction::new(Arc::new(rebound)),
+    ))
 }
 
 /// Creates a fresh, empty shared let-rec frame.
@@ -270,11 +299,19 @@ pub(super) fn new_shared_frame() -> Arc<RwLock<HashMap<String, JsonValue>>> {
 /// Returns `true` when the function is a lambda (and therefore can capture a
 /// shared frame).
 pub(super) fn is_lambda_function(function: &JsonFunction) -> bool {
-    function
-        .as_callable()
+    super::frames::raw_callable(function)
         .as_any()
         .downcast_ref::<LambdaCallable>()
         .is_some()
+}
+
+/// Unsigned lambdas execute against their captured focus and never read the
+/// caller's focus. Signatures may use it to supply context arguments.
+pub(super) fn needs_call_focus(function: &JsonFunction) -> bool {
+    super::frames::raw_callable(function)
+        .as_any()
+        .downcast_ref::<LambdaCallable>()
+        .is_none_or(|lambda| lambda.signature.is_some())
 }
 
 fn extract_lambda_arg_name(arg: &Value) -> Option<String> {

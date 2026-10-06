@@ -78,7 +78,13 @@ pub(super) fn eval_block<'a>(
                         }
                         if lambda::is_lambda_function(&func) {
                             let frame = shared_frame
-                                .get_or_insert_with(lambda::new_shared_frame)
+                                .get_or_insert_with(|| {
+                                    let frame = lambda::new_shared_frame();
+                                    if let Some(scope) = local_bindings.frames.upgrade() {
+                                        scope.register(&frame);
+                                    }
+                                    frame
+                                })
                                 .clone();
                             if let Some(rebound) = lambda::attach_shared_frame(&func, &frame) {
                                 func = rebound;
@@ -144,9 +150,11 @@ pub(super) fn eval_unary<'a>(
                 }
                 match value {
                     JsonValue::Array(array) => {
-                        for element in array.elements {
-                            out.push(element);
+                        if out.is_empty() {
+                            out = array.elements;
+                            continue;
                         }
+                        out.extend(array.elements);
                     }
                     other => out.push(other),
                 }
@@ -200,8 +208,8 @@ pub(super) fn eval_unary<'a>(
                     continue;
                 };
 
-                let value = eval(&pair_values[1], input, focus, functions, bindings).await?;
-                let value = materialize_value(&value);
+                let mut value = eval(&pair_values[1], input, focus, functions, bindings).await?;
+                materialize_value(&mut value);
                 match key_owner.get(&key) {
                     Some(&owner) if owner != pair_index => {
                         return Err(Error::new(

@@ -60,7 +60,7 @@ pub(super) fn register(registry: &mut HashMap<String, JsonFunction>) {
     registry.insert(
         "lookup".to_string(),
         JsonFunction::new(Arc::new(BuiltinCallable::sync_fn(Some(2), |args| {
-            let input = arg(args, 0);
+            let input = args.first().unwrap_or(&JsonValue::Undefined);
             let key_value = arg(args, 1);
             let key = match key_value {
                 JsonValue::String(text) => text,
@@ -76,7 +76,7 @@ pub(super) fn register(registry: &mut HashMap<String, JsonFunction>) {
                 JsonValue::Undefined => return Ok(JsonValue::Undefined),
                 _ => return Ok(JsonValue::Undefined),
             };
-            Ok(core::lookup(&input, &key))
+            Ok(core::lookup(input, &key))
         }))),
     );
 

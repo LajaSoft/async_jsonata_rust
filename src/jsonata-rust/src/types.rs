@@ -376,6 +376,7 @@ impl PartialEq for JsonataFocus {
 
 #[derive(Clone, Default)]
 pub struct FunctionContext {
+    pub(crate) frames: Option<std::sync::Weak<crate::evaluator::FrameScope>>,
     pub focus: Option<Arc<JsonataFocus>>,
     /// The current evaluation's execution budget, propagated so the tail-call
     /// trampoline ([`JsonFunction::call_forced`]) enforces the configured
@@ -389,6 +390,7 @@ impl FunctionContext {
         Self {
             focus: None,
             budget: None,
+            frames: None,
         }
     }
 
@@ -396,6 +398,7 @@ impl FunctionContext {
         Self {
             focus: Some(Arc::new(focus)),
             budget: None,
+            frames: None,
         }
     }
 
@@ -412,6 +415,14 @@ impl FunctionContext {
 
     pub(crate) fn budget(&self) -> Option<&Arc<Budget>> {
         self.budget.as_ref()
+    }
+
+    pub(crate) fn with_frames(
+        mut self,
+        frames: std::sync::Weak<crate::evaluator::FrameScope>,
+    ) -> Self {
+        self.frames = Some(frames);
+        self
     }
 }
 
