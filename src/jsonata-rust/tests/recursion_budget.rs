@@ -192,7 +192,7 @@ fn async_non_tail_recursion_survives_thread_migration() {
     const DEPTH: usize = 250;
     const TASKS: usize = 64;
     let expression = Parser::new()
-        .parse(&format!(
+        .parse(format!(
             "($rec := function($n){{ $n = 0 ? 0 : $slow($n) + $rec($n - 1) }}; $rec({DEPTH}))"
         ))
         .expect("parse");

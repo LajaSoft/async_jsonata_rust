@@ -174,7 +174,7 @@ fn ordered_eq(a: &Value, b: &Value) -> bool {
         (Value::Object(x), Value::Object(y)) => {
             x.len() == y.len()
                 && x.iter()
-                    .all(|(k, v)| y.get(k).map_or(false, |ov| ordered_eq(v, ov)))
+                    .all(|(k, v)| y.get(k).is_some_and(|ov| ordered_eq(v, ov)))
         }
         _ => scalar_eq(a, b),
     }
@@ -206,7 +206,7 @@ fn unordered_eq(a: &Value, b: &Value) -> bool {
         (Value::Object(x), Value::Object(y)) => {
             x.len() == y.len()
                 && x.iter()
-                    .all(|(k, v)| y.get(k).map_or(false, |ov| unordered_eq(v, ov)))
+                    .all(|(k, v)| y.get(k).is_some_and(|ov| unordered_eq(v, ov)))
         }
         _ => scalar_eq(a, b),
     }
@@ -230,10 +230,7 @@ fn run_case(case: &Case) -> Outcome {
         .map(|(k, v)| (k.clone(), JsonValue::from_serde_json(v)))
         .collect();
 
-    let parsed = match evaluator.parse(case.expr.clone()) {
-        Ok(p) => Ok(p),
-        Err(e) => Err(e),
-    };
+    let parsed = evaluator.parse(case.expr.clone());
 
     match (&case.expected, parsed) {
         (Expectation::Code(expected), Err(e)) => {

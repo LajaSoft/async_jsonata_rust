@@ -147,7 +147,9 @@ fn pending_callable_panic_is_not_reported_as_recursion_error() {
     });
     let expr = evaluator.parse("$probe()").unwrap();
     let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        evaluator.evaluate(&expr, &JsonValue::Undefined)
+        evaluator
+            .evaluate(&expr, &JsonValue::Undefined)
+            .map_err(Box::new)
     }))
     .expect_err("user panic must propagate");
     assert_eq!(

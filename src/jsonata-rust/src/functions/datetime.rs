@@ -559,7 +559,7 @@ fn format_integer_internal(value: f64, format: &IntegerFormat) -> Result<String,
             formatted = format_decimal_string(abs);
             let pad_length = format.mandatory_digits as i64 - formatted.chars().count() as i64;
             if pad_length > 0 {
-                let padding: String = std::iter::repeat('0').take(pad_length as usize).collect();
+                let padding = "0".repeat(pad_length as usize);
                 formatted = padding + &formatted;
             }
             if format.zero_code != 0x30 {
@@ -1361,11 +1361,7 @@ fn iso8601_matches(s: &str) -> bool {
             if i < n && c[i] == ':' {
                 i += 1;
             }
-            if i + 1 >= n + 1
-                || i + 2 > n
-                || !('0'..='5').contains(&c[i])
-                || !c[i + 1].is_ascii_digit()
-            {
+            if i + 2 > n || !('0'..='5').contains(&c[i]) || !c[i + 1].is_ascii_digit() {
                 return false;
             }
             i += 2;
@@ -1553,14 +1549,14 @@ impl PreparedDateTime {
         let mut start_specified = false;
         let mut end_specified = false;
         for part in comps.chars() {
-            if !components.contains_key(&part) {
+            if let std::collections::hash_map::Entry::Vacant(e) = components.entry(part) {
                 if start_specified {
                     let default = if "MDd".contains(part) { 1.0 } else { 0.0 };
-                    components.insert(part, default);
+                    e.insert(default);
                     end_specified = true;
                 } else {
                     if let Fragment::Num(v) = get_datetime_fragment(now, part) {
-                        components.insert(part, v);
+                        e.insert(v);
                     }
                 }
             } else {

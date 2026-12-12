@@ -126,8 +126,7 @@ pub(super) fn eval_path<'a>(
                 current = Cow::Owned(
                     eval_path_step(
                         step,
-                        index,
-                        starts_from_variable && borrow_focus,
+                        index == 0 && starts_from_variable && borrow_focus,
                         index == steps.len() - 1,
                         input,
                         &current,
@@ -580,7 +579,6 @@ fn apply_tuple_stage<'a>(
 
 fn eval_path_step<'a>(
     step: &'a Value,
-    step_index: usize,
     starts_from_variable: bool,
     is_last: bool,
     input: &'a JsonValue,
@@ -609,7 +607,7 @@ fn eval_path_step<'a>(
         // to each individual result, then flatten the per-item results into one
         // sequence (cons arrays / non-sequence arrays are NOT flattened).
         let mut results: Vec<JsonValue> = Vec::new();
-        let items = if step_index == 0 && starts_from_variable {
+        let items = if starts_from_variable {
             // An absolute path evaluates its leading variable once against the
             // original focus, without cloning it into a singleton sequence.
             std::slice::from_ref(current)

@@ -8,6 +8,10 @@ use std::{
     time::Instant,
 };
 
+#[allow(
+    clippy::result_large_err,
+    reason = "Benchmark the native evaluator result without boxing errors"
+)]
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let evaluator = Evaluator::with_builtins();
     for line in io::stdin().lock().lines() {

@@ -7,7 +7,7 @@ on crates.io as [`async_jsonata_rust`](https://crates.io/crates/async_jsonata_ru
 
 ## Status
 
-- **Official JSONata test suite: 1651 / 1653 passing.** The two remaining cases
+- **Official JSONata test suite: 1651 / 1653 passing.** Two additional URL encoding fixtures are skipped because they contain unpaired UTF-16 surrogates. The two remaining cases
   are test-harness artifacts (a per-case depth/timebox limit the harness doesn't
   enforce, and a last-digit floating-point rounding difference), not engine bugs.
 - **Genuinely async.** The evaluator is async end-to-end (`evaluate_async`
@@ -15,11 +15,21 @@ on crates.io as [`async_jsonata_rust`](https://crates.io/crates/async_jsonata_ru
   cooperatively — it runs under tokio/async-std or any executor. A synchronous
   `evaluate` facade is also provided.
 
+## What's new in 0.5
+
+Parse once and reuse the same `Expression` across inputs. The executable AST
+stores compiled regex literals, lambda signatures and prepared date/time formats.
+Path evaluation borrows the input where possible to avoid copying JSON values.
+
+**Upgrading from 0.4** requires Rust 1.88 or newer. If you construct `JsonError`
+directly, use `JsonError::new(code, message)` or supply the new `position` and
+`token` fields. Use `.with_location(position, token)` to attach source details.
+
 ## Using the crate
 
 ```toml
 [dependencies]
-async_jsonata_rust = "0.3"
+async_jsonata_rust = "0.5"
 ```
 
 ```rust

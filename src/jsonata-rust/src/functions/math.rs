@@ -264,10 +264,11 @@ fn parse_radix_string(text: &str) -> Option<f64> {
             (16, rest)
         } else if let Some(rest) = text.strip_prefix("0o").or_else(|| text.strip_prefix("0O")) {
             (8, rest)
-        } else if let Some(rest) = text.strip_prefix("0b").or_else(|| text.strip_prefix("0B")) {
-            (2, rest)
         } else {
-            return None;
+            let rest = text
+                .strip_prefix("0b")
+                .or_else(|| text.strip_prefix("0B"))?;
+            (2, rest)
         };
 
     if digits.is_empty() {

@@ -45,7 +45,7 @@ enum Expectation {
 impl Expectation {
     fn matches_error(&self, error: &async_jsonata_rust::Error) -> bool {
         matches!(self, Self::Code(code, message)
-            if code == error.code() && message.as_ref().map_or(true, |m| m == error.message()))
+            if code == error.code() && message.as_ref().is_none_or(|m| m == error.message()))
     }
 }
 
@@ -182,7 +182,7 @@ fn ordered_eq(a: &Value, b: &Value) -> bool {
         (Value::Object(x), Value::Object(y)) => {
             x.len() == y.len()
                 && x.iter()
-                    .all(|(k, v)| y.get(k).map_or(false, |ov| ordered_eq(v, ov)))
+                    .all(|(k, v)| y.get(k).is_some_and(|ov| ordered_eq(v, ov)))
         }
         _ => scalar_eq(a, b),
     }
@@ -213,7 +213,7 @@ fn unordered_eq(a: &Value, b: &Value) -> bool {
         (Value::Object(x), Value::Object(y)) => {
             x.len() == y.len()
                 && x.iter()
-                    .all(|(k, v)| y.get(k).map_or(false, |ov| unordered_eq(v, ov)))
+                    .all(|(k, v)| y.get(k).is_some_and(|ov| unordered_eq(v, ov)))
         }
         _ => scalar_eq(a, b),
     }

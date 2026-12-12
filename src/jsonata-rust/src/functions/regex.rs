@@ -545,7 +545,7 @@ pub async fn split_function(
             ));
         }
     }
-    if limit_value.is_some_and(|value| !(value > 0.0)) {
+    if limit_value.is_some_and(|value| value.is_nan() || value <= 0.0) {
         return Ok(JsonValue::Array(JsonArray::new(Vec::new(), false, false)));
     }
     let max_items = limit_value.map(|value| {
@@ -696,7 +696,7 @@ pub async fn replace_function(
             ));
         }
     }
-    if limit_value.is_some_and(|value| !(value > 0.0)) {
+    if limit_value.is_some_and(|value| value.is_nan() || value <= 0.0) {
         return Ok(JsonValue::String(input_text));
     }
 

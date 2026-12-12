@@ -408,7 +408,7 @@ fn eval_function_internal<'a>(
             .filter(|raw| {
                 !matches!(
                     bindings
-                        .get(*raw)
+                        .get(raw)
                         .or_else(|| bindings.get(format!("${raw}").as_str())),
                     Some(JsonValue::Function(_))
                 )
@@ -431,10 +431,8 @@ fn eval_function_internal<'a>(
             // For `lhs ~> $func(...)` the lhs is always prepended as the first
             // argument (matching the JSONata reference engine).
             args.insert(0, context_value.into_owned());
-        } else if args.is_empty() {
-            if arity.is_none() || arity.unwrap_or(0) > 0 {
-                args.push(focus.clone());
-            }
+        } else if args.is_empty() && (arity.is_none() || arity.unwrap_or(0) > 0) {
+            args.push(focus.clone());
         }
 
         if let Some((picture, prepared)) = node.prepared_datetime() {

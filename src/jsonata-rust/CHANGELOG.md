@@ -6,6 +6,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
+
+## [0.5.0] - 2026-12-13
+### Changed
+- Reuse compiled regex literals, lambda signatures and date/time formats across evaluations.
+- Borrow path inputs where possible and avoid unnecessary focus copies in built-in calls.
+- Raise the minimum Rust version to 1.88 to match the locked time dependency.
+- Add position and token fields to JsonError. Use JsonError::new for location-free errors.
+
+## Earlier changes
 ### Added
 - Stable product-facing API surface: `Parser`, `Expression`, `Evaluator`, `FunctionRegistry`, `Error`.
 - Unified error type with JSONata code and structured context.

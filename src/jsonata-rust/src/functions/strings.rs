@@ -1440,8 +1440,10 @@ pub fn format_number(
         .map(|idx| string_value[..idx].chars().count())
         .unwrap_or(string_value.chars().count());
 
-    if pic.regular_grouping > 0 {
-        let group_count = decimal_pos.saturating_sub(1) / pic.regular_grouping;
+    if let Some(group_count) = decimal_pos
+        .saturating_sub(1)
+        .checked_div(pic.regular_grouping)
+    {
         let mut group = 1usize;
         while group <= group_count {
             let insert_pos = decimal_pos - group * pic.regular_grouping;

@@ -105,7 +105,7 @@ const REPORT_EXPR: &str = r#"
 "#;
 
 /// All the real work lives here, in async code driven by `.await`.
-async fn run() -> Result<(), Error> {
+async fn run() -> Result<(), Box<Error>> {
     let input_json = json!({
       "orders": [
         {

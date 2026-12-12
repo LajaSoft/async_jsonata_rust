@@ -2,6 +2,21 @@
 
 Async-first JSONata library for Rust: parser, runtime primitives, async custom functions, and stable product-facing API.
 
+```toml
+[dependencies]
+async_jsonata_rust = "0.5"
+```
+
+## What's new in 0.5
+
+Parse once and reuse the same `Expression` across inputs. The executable AST
+stores compiled regex literals, lambda signatures and prepared date/time formats.
+Path evaluation borrows the input where possible to avoid copying JSON values.
+
+**Upgrading from 0.4** requires Rust 1.88 or newer. If you construct `JsonError`
+directly, use `JsonError::new(code, message)` or supply the new `position` and
+`token` fields. Use `.with_location(position, token)` to attach source details.
+
 ## Crate contract
 
 ### Scope
@@ -99,6 +114,8 @@ Reference: the official JSONata test suite (`jsonata-js` 2.x cases), bundled
 under `src/jsonata/test/test-suite` and run against this engine by
 `tests/official_suite.rs`.
 
+Two URL encoding fixtures contain unpaired UTF-16 surrogates and are skipped before counting cases.
+
 **Result: 1651 / 1653 cases passing.** The two misses are test-harness
 artifacts, not engine differences:
 - `tail-recursion` `$factorial(100)` expects a `U1001` depth error that the
@@ -120,7 +137,7 @@ cargo run --example async_function
 ```
 
 ## MSRV
-- `rust-version = 1.78`.
+- `rust-version = 1.88`.
 - MSRV bumps are done only in minor/major releases and logged in `CHANGELOG.md`.
 
 ## QA gates

@@ -7,6 +7,10 @@ use crate::parser::ParserError;
 use crate::types::JsonFunction;
 
 #[derive(Clone, Debug)]
+#[allow(
+    clippy::large_enum_variant,
+    reason = "Keep AST objects inline to avoid an extra allocation per object"
+)]
 pub(crate) enum Value {
     Null,
     Bool(bool),

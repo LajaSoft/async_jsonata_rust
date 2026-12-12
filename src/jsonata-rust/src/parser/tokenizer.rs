@@ -144,7 +144,7 @@ impl<'a> Tokenizer<'a> {
                     backslashes += 1;
                     idx -= 1;
                 }
-                if backslashes % 2 == 0 {
+                if backslashes.is_multiple_of(2) {
                     let pattern = self.slice(pattern_start, self.position);
                     if pattern.is_empty() {
                         return Err(TokenizerError {
@@ -170,10 +170,8 @@ impl<'a> Tokenizer<'a> {
                         depth += 1;
                     }
                 }
-                ')' | ']' | '}' => {
-                    if self.peek_back(1) != Some('\\') && depth > 0 {
-                        depth -= 1;
-                    }
+                ')' | ']' | '}' if self.peek_back(1) != Some('\\') && depth > 0 => {
+                    depth -= 1;
                 }
                 _ => {}
             }
