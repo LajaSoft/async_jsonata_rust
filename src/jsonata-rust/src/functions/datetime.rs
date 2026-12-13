@@ -159,67 +159,55 @@ fn word_values() -> std::collections::HashMap<String, f64> {
     map
 }
 
-fn words_to_number(text: &str) -> f64 {
-    let values = word_values();
-    words_to_number_with_values(text, &values)
+static WORDS: std::sync::LazyLock<WordMatcher> = std::sync::LazyLock::new(WordMatcher::new);
+
+fn words_to_number(mut text: &str) -> f64 {
+    let mut total = 0.0;
+    let mut segment = 0.0;
+    loop {
+        let mut node = 0;
+        for byte in text.bytes().take_while(u8::is_ascii_alphabetic) {
+            node = WORDS.nodes[node].children[(byte.to_ascii_lowercase() - b'a') as usize];
+            if node == 0 {
+                return f64::NAN;
+            }
+            text = &text[1..];
+        }
+        let Some(value) = WORDS.nodes[node].value else {
+            return f64::NAN;
+        };
+        if value < 100.0 {
+            if segment >= 1000.0 {
+                total += segment;
+                segment = 0.0;
+            }
+            segment += value;
+        } else {
+            segment *= value;
+        }
+        if text.is_empty() {
+            return total + segment;
+        }
+        let Some(rest) = after_word_separator(text) else {
+            return f64::NAN;
+        };
+        text = rest;
+    }
 }
 
-fn words_to_number_with_values(text: &str, values: &std::collections::HashMap<String, f64>) -> f64 {
-    // split on ", " | " and " | whitespace | "-"
-    let mut parts: Vec<String> = Vec::new();
-    {
-        // Replicate JS regex /,\s|\sand\s|[\s\\-]/
-        // We tokenize manually.
-        let chars: Vec<char> = text.chars().collect();
-        let mut i = 0;
-        let mut current = String::new();
-        while i < chars.len() {
-            // check ", "
-            if chars[i] == ',' && i + 1 < chars.len() && chars[i + 1].is_whitespace() {
-                parts.push(std::mem::take(&mut current));
-                i += 2;
-                continue;
-            }
-            // check " and "
-            if chars[i].is_whitespace()
-                && i + 4 < chars.len()
-                && chars[i + 1] == 'a'
-                && chars[i + 2] == 'n'
-                && chars[i + 3] == 'd'
-                && chars[i + 4].is_whitespace()
-            {
-                parts.push(std::mem::take(&mut current));
-                i += 5;
-                continue;
-            }
-            // whitespace or dash separator
-            if chars[i].is_whitespace() || chars[i] == '-' {
-                parts.push(std::mem::take(&mut current));
-                i += 1;
-                continue;
-            }
-            current.push(chars[i]);
-            i += 1;
-        }
-        parts.push(current);
+// Consume exactly one separator. Adjacent separators leave an invalid empty word.
+fn after_word_separator(text: &str) -> Option<&str> {
+    if let Some(rest) = text.strip_prefix('-') {
+        return Some(rest);
     }
-
-    let mut segs: Vec<f64> = vec![0.0];
-    for part in &parts {
-        let value = *values.get(part).unwrap_or(&f64::NAN);
-        if value < 100.0 {
-            let mut top = segs.pop().unwrap();
-            if top >= 1000.0 {
-                segs.push(top);
-                top = 0.0;
-            }
-            segs.push(top + value);
-        } else {
-            let last = segs.pop().unwrap();
-            segs.push(last * value);
-        }
+    if let Some(rest) = text.strip_prefix(',') {
+        return rest.strip_prefix(char::is_whitespace);
     }
-    segs.iter().sum()
+    let rest = text.strip_prefix(char::is_whitespace)?;
+    if rest.get(..3).is_some_and(|s| s.eq_ignore_ascii_case("and")) {
+        return rest[3..].strip_prefix(char::is_whitespace);
+    }
+    Some(rest)
 }
 
 // ---------------------------------------------------------------------------
@@ -273,9 +261,8 @@ fn roman_value(c: char) -> u64 {
 fn roman_to_decimal(roman: &str) -> f64 {
     let mut decimal: i64 = 0;
     let mut max: i64 = 1;
-    let chars: Vec<char> = roman.chars().collect();
-    for i in (0..chars.len()).rev() {
-        let value = roman_value(chars[i]) as i64;
+    for ch in roman.chars().rev() {
+        let value = roman_value(ch) as i64;
         if value < max {
             decimal -= value;
         } else {
@@ -304,11 +291,9 @@ fn decimal_to_letters(value: u64, a_char: char) -> String {
 
 fn letters_to_decimal(letters: &str, a_char: char) -> f64 {
     let a_code = a_char as i64;
-    let chars: Vec<char> = letters.chars().collect();
     let mut decimal: f64 = 0.0;
-    let len = chars.len();
-    for (i, _) in chars.iter().enumerate() {
-        let ch = chars[len - i - 1] as i64;
+    for (i, letter) in letters.chars().rev().enumerate() {
+        let ch = letter as i64;
         decimal += ((ch - a_code + 1) as f64) * 26f64.powi(i as i32);
     }
     decimal
@@ -436,8 +421,7 @@ fn analyse_integer_picture(picture: &str) -> Result<IntegerFormat, JsonError> {
             let mut grouping_separators: Vec<GroupSeparator> = Vec::new();
             let mut separator_position = 0usize;
             // reverse the codepoints to determine positions of grouping-separator-signs
-            let codepoints: Vec<u32> = primary_format.chars().rev().map(|c| c as u32).collect();
-            for code_point in codepoints {
+            for code_point in primary_format.chars().rev().map(u32::from) {
                 let mut digit = false;
                 for group in DECIMAL_GROUPS.iter() {
                     if code_point >= *group && code_point <= group + 9 {
@@ -646,6 +630,31 @@ pub fn format_integer(value: f64, picture: &str) -> Result<String, JsonError> {
 // parseInteger
 // ---------------------------------------------------------------------------
 
+fn parse_decimal(
+    mut value: &str,
+    ordinal: bool,
+    zero: u32,
+    separator: impl Fn(char) -> bool,
+) -> Option<f64> {
+    if ordinal {
+        let (end, _) = value.char_indices().rev().nth(1)?;
+        value = &value[..end];
+    }
+    if zero == 0x30 && !value.contains(&separator) {
+        return value.parse().ok();
+    }
+    let mut digits = String::with_capacity(value.len());
+    for ch in value.chars().filter(|&c| !separator(c)) {
+        if zero == 0x30 {
+            digits.push(ch);
+            continue;
+        }
+        let digit = (ch as u32).checked_sub(zero)?;
+        digits.push(char::from_digit(digit, 10)?);
+    }
+    digits.parse().ok()
+}
+
 pub fn parse_integer(value: &str, picture: &str) -> Result<f64, JsonError> {
     let format = analyse_integer_picture(picture)?;
     match format.primary {
@@ -665,33 +674,19 @@ pub fn parse_integer(value: &str, picture: &str) -> Result<f64, JsonError> {
             };
             Ok(roman_to_decimal(&upper))
         }
-        Primary::Words => Ok(words_to_number(&value.to_lowercase())),
-        Primary::Decimal => {
-            let mut digits = value.to_string();
-            if format.ordinal {
-                // strip suffix (2 chars)
-                let chars: Vec<char> = digits.chars().collect();
-                digits = chars[..chars.len() - 2].iter().collect();
-            }
-            // strip separators
-            if format.regular {
-                digits = digits.replace(',', "");
-            } else {
-                for sep in &format.grouping_separators {
-                    digits = digits.replace(sep.character, "");
+        Primary::Words => Ok(words_to_number(value)),
+        Primary::Decimal => Ok(
+            parse_decimal(value, format.ordinal, format.zero_code, |ch| {
+                if format.regular {
+                    return ch == ',';
                 }
-            }
-            if format.zero_code != 0x30 {
-                digits = digits
-                    .chars()
-                    .map(|c| {
-                        let cp = c as u32 - format.zero_code + 0x30;
-                        char::from_u32(cp).unwrap()
-                    })
-                    .collect();
-            }
-            Ok(digits.parse::<f64>().unwrap_or(f64::NAN))
-        }
+                format
+                    .grouping_separators
+                    .iter()
+                    .any(|sep| sep.character == ch)
+            })
+            .unwrap_or(f64::NAN),
+        ),
         Primary::Sequence => Err(JsonError::new("D3130", "unsupported numbering sequence")),
     }
 }
@@ -1470,10 +1465,9 @@ impl PreparedDateTime {
     pub(crate) fn new(picture: &str) -> Result<Self, JsonError> {
         let spec = analyse_datetime_picture(picture)?;
 
-        let mut words = None;
         let mut parts = Vec::with_capacity(spec.len());
         for part in &spec {
-            parts.push(build_date_part(part, &mut words)?);
+            parts.push(build_date_part(part)?);
         }
         Ok(Self { parts })
     }
@@ -1681,7 +1675,6 @@ struct DatePart {
     literal: Vec<LiteralChar>,
     parse_kind: ParseKind,
     parse_width: Option<usize>,
-    words: Option<std::sync::Arc<WordMatcher>>,
     // for decimal
     ordinal: bool,
     regular: bool,
@@ -1704,7 +1697,6 @@ impl DatePart {
             literal: Vec::new(),
             parse_kind: ParseKind::Literal,
             parse_width: None,
-            words: None,
             ordinal: false,
             regular: false,
             grouping_chars: Vec::new(),
@@ -1738,7 +1730,7 @@ impl DatePart {
             ParseKind::Roman => prefix_ends(text, start, |c| {
                 folded_ascii(c).is_some_and(|b| b"mdclxvi".contains(&b))
             }),
-            ParseKind::Words => self.words.as_ref().expect("word matcher").ends(text, start),
+            ParseKind::Words => WORDS.ends(text, start),
             ParseKind::Decimal => {
                 let mut ends = prefix_ends(text, start, |c| c.is_ascii_digit());
                 if let Some(width) = self.parse_width {
@@ -1855,12 +1847,12 @@ fn prefix_ends(text: &str, start: usize, accepts: impl Fn(char) -> bool) -> Vec<
 struct WordNode {
     children: [usize; 26],
     terminal: bool,
+    value: Option<f64>,
 }
 
 #[derive(Debug)]
 struct WordMatcher {
     nodes: Vec<WordNode>,
-    values: std::collections::HashMap<String, f64>,
 }
 
 impl WordMatcher {
@@ -1882,8 +1874,9 @@ impl WordMatcher {
                 node = nodes[node].children[letter];
             }
             nodes[node].terminal = true;
+            nodes[node].value = values.get(word).copied();
         }
-        Self { nodes, values }
+        Self { nodes }
     }
 
     fn token_ends(&self, text: &str, start: usize) -> Vec<usize> {
@@ -1932,10 +1925,7 @@ impl WordMatcher {
     }
 }
 
-fn build_date_part(
-    part: &Part,
-    words: &mut Option<std::sync::Arc<WordMatcher>>,
-) -> Result<DatePart, JsonError> {
+fn build_date_part(part: &Part) -> Result<DatePart, JsonError> {
     match part {
         Part::Literal(value) => {
             let mut p = DatePart::empty('\0');
@@ -1962,7 +1952,7 @@ fn build_date_part(
                 p.tz_separator_match = separator.map(LiteralChar::new);
                 Ok(p)
             } else if let Some(int_format) = &marker.integer_format {
-                let mut p = build_integer_part(int_format, words)?;
+                let mut p = build_integer_part(int_format)?;
                 p.component = component;
                 Ok(p)
             } else {
@@ -2001,10 +1991,7 @@ fn build_date_part(
     }
 }
 
-fn build_integer_part(
-    format: &IntegerFormat,
-    words: &mut Option<std::sync::Arc<WordMatcher>>,
-) -> Result<DatePart, JsonError> {
+fn build_integer_part(format: &IntegerFormat) -> Result<DatePart, JsonError> {
     let mut p = DatePart::empty('\0');
     let is_upper = format.case == TCase::Upper;
     match format.primary {
@@ -2018,11 +2005,6 @@ fn build_integer_part(
         }
         Primary::Words => {
             p.parse_kind = ParseKind::Words;
-            p.words = Some(
-                words
-                    .get_or_insert_with(|| std::sync::Arc::new(WordMatcher::new()))
-                    .clone(),
-            );
         }
         Primary::Decimal => {
             p.parse_kind = ParseKind::Decimal;
@@ -2058,31 +2040,13 @@ fn parse_date_value(part: &DatePart, value: &str) -> Option<f64> {
             };
             Some(roman_to_decimal(&upper))
         }
-        ParseKind::Words => Some(words_to_number_with_values(
-            &value.to_lowercase(),
-            &part.words.as_ref().expect("word matcher").values,
-        )),
-        ParseKind::Decimal => {
-            let mut digits = value.to_string();
-            if part.ordinal {
-                let chars: Vec<char> = digits.chars().collect();
-                digits = chars[..chars.len() - 2].iter().collect();
-            }
+        ParseKind::Words => Some(words_to_number(value)),
+        ParseKind::Decimal => parse_decimal(value, part.ordinal, part.zero_code, |ch| {
             if part.regular {
-                digits = digits.replace(',', "");
-            } else {
-                for ch in &part.grouping_chars {
-                    digits = digits.replace(*ch, "");
-                }
+                return ch == ',';
             }
-            if part.zero_code != 0x30 {
-                digits = digits
-                    .chars()
-                    .map(|c| char::from_u32(c as u32 - part.zero_code + 0x30).unwrap())
-                    .collect();
-            }
-            digits.parse::<f64>().ok()
-        }
+            part.grouping_chars.contains(&ch)
+        }),
         ParseKind::NameLookup => {
             let lower = value.to_lowercase();
             for (key, v) in &part.lookup {
@@ -2124,6 +2088,34 @@ fn parse_date_value(part: &DatePart, value: &str) -> Option<f64> {
 mod scanner_tests {
     use super::*;
 
+    #[test]
+    fn integer_words_handle_case_separators_and_magnitudes() {
+        for (text, expected) in [
+            ("THirTy-FourTH", 34.0),
+            ("one hundred\tAND\u{2003}six", 106.0),
+            (
+                "Two Million, Three Thousand, Four Hundred and Fifth",
+                2_003_405.0,
+            ),
+        ] {
+            assert_eq!(parse_integer(text, "Ww").unwrap(), expected, "{text}");
+        }
+        for text in [
+            "", "and", "one--two", "one  two", "one,", "one,two", "one and", "sixteenx",
+        ] {
+            assert!(parse_integer(text, "w").unwrap().is_nan(), "{text}");
+        }
+    }
+
+    #[test]
+    fn decimal_integer_groups_and_short_ordinals() {
+        assert_eq!(parse_integer("1,234th", "#,##0;o").unwrap(), 1234.0);
+        assert_eq!(parse_integer("١٢٣", "٠").unwrap(), 123.0);
+        for (text, picture) in [("", "0;o"), ("1", "0;o"), ("a", "٠")] {
+            assert!(parse_integer(text, picture).unwrap().is_nan());
+        }
+    }
+
     // Retain the old recognizer only as a test oracle for token boundaries.
     fn reference(picture: &str, prepared: &PreparedDateTime) -> regex::Regex {
         let spec = analyse_datetime_picture(picture).unwrap();
@@ -2139,15 +2131,9 @@ mod scanner_tests {
                 ParseKind::Letters | ParseKind::NameLookup => "[a-z]+".to_string(),
                 ParseKind::Roman => "[mdclxvi]+".to_string(),
                 ParseKind::Words => {
-                    let mut keys: Vec<_> = part.words.as_ref().unwrap().values.keys().collect();
+                    let mut keys: Vec<_> = word_values().into_keys().collect();
                     keys.sort_by(|a, b| b.len().cmp(&a.len()).then(a.cmp(b)));
-                    format!(
-                        "(?:{}|and|[\\-, ])+",
-                        keys.into_iter()
-                            .map(String::as_str)
-                            .collect::<Vec<_>>()
-                            .join("|")
-                    )
+                    format!("(?:{}|and|[\\-, ])+", keys.join("|"))
                 }
                 ParseKind::Decimal => {
                     let width = part

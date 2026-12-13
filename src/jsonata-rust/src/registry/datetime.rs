@@ -83,22 +83,21 @@ pub(super) fn register(registry: &mut HashMap<String, JsonFunction>) {
 
     registry.insert(
         "parseInteger".to_string(),
-        JsonFunction::new(Arc::new(BuiltinCallable::sync_fn(Some(2), |args| {
-            let value = arg(args, 0);
-            let Some(text) = as_string(&value).map(|s| s.to_string()) else {
-                return Ok(JsonValue::Undefined);
-            };
-            let picture = match as_string(&arg(args, 1)) {
-                Some(p) => p.to_string(),
-                None => {
-                    return Err(JsonError::new(
+        JsonFunction::new(Arc::new(BuiltinCallable::sync_fn_without_focus(
+            Some(2),
+            |args| {
+                let Some(text) = args.first().and_then(as_string) else {
+                    return Ok(JsonValue::Undefined);
+                };
+                let picture = args.get(1).and_then(as_string).ok_or_else(|| {
+                    JsonError::new(
                         "T0410",
                         "Argument 2 of function parseInteger does not match function signature",
-                    ))
-                }
-            };
-            Ok(JsonValue::Number(datetime::parse_integer(&text, &picture)?))
-        }))),
+                    )
+                })?;
+                Ok(JsonValue::Number(datetime::parse_integer(text, picture)?))
+            },
+        ))),
     );
 
     registry.insert(

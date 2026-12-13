@@ -16,10 +16,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   selected literal indices. Preserve callback order and singleton semantics.
 - Compile pure numeric predicates and single-parameter arithmetic lambdas once per expression.
 - Validate function signatures using type masks and greedy parameter matching.
+- Parse number words with a shared prefix tree and accumulate values in one pass.
+  Reuse the same tree for date and time pictures.
 - Share compiled lambda bodies across calls while keeping each closure's capture
   environment separate.
 
 ### Fixed
+- Handle short ordinal inputs and invalid non-ASCII digits without panicking in `$parseInteger`.
 - Return D2014 for oversized ranges whose length overflows signed 64-bit arithmetic.
 
 ## [0.5.0] - 2026-12-13
