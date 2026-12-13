@@ -124,3 +124,13 @@ fn evaluate_async_awaits_user_function_inside_map() {
         ))
     );
 }
+
+#[test]
+fn streaming_sum_awaits_each_callback_once() {
+    let polls = Arc::new(AtomicUsize::new(0));
+    let ev = evaluator_with_double(polls.clone());
+    let expression = ev.parse("$sum($map([1..10],$double))").unwrap();
+    let result = block_on(ev.evaluate_async(&expression, &JsonValue::Null)).unwrap();
+    assert_eq!(result, JsonValue::Number(110.0));
+    assert_eq!(polls.load(Ordering::Relaxed), 10);
+}

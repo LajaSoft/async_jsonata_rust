@@ -75,9 +75,8 @@ pub(super) fn register(registry: &mut HashMap<String, JsonFunction>) {
 
     registry.insert(
         "sum".to_string(),
-        JsonFunction::new(Arc::new(BuiltinCallable::sync_fn_without_focus(
-            None,
-            |args| {
+        JsonFunction::new(Arc::new(
+            BuiltinCallable::sync_fn_without_focus(None, |args| {
                 if args.len() != 1 {
                     return Err(crate::types::JsonError::new(
                         "T0410",
@@ -85,15 +84,15 @@ pub(super) fn register(registry: &mut HashMap<String, JsonFunction>) {
                     ));
                 }
                 math::sum_value(args.first().unwrap_or(&JsonValue::Undefined))
-            },
-        ))),
+            })
+            .streamable("sum"),
+        )),
     );
 
     registry.insert(
         "average".to_string(),
-        JsonFunction::new(Arc::new(BuiltinCallable::sync_fn_without_focus(
-            None,
-            |args| {
+        JsonFunction::new(Arc::new(
+            BuiltinCallable::sync_fn_without_focus(None, |args| {
                 if args.len() != 1 {
                     return Err(crate::types::JsonError::new(
                         "T0410",
@@ -101,15 +100,15 @@ pub(super) fn register(registry: &mut HashMap<String, JsonFunction>) {
                     ));
                 }
                 math::average(args.first().unwrap_or(&JsonValue::Undefined))
-            },
-        ))),
+            })
+            .streamable("average"),
+        )),
     );
 
     registry.insert(
         "max".to_string(),
-        JsonFunction::new(Arc::new(BuiltinCallable::sync_fn_without_focus(
-            None,
-            |args| {
+        JsonFunction::new(Arc::new(
+            BuiltinCallable::sync_fn_without_focus(None, |args| {
                 if args.len() > 1 {
                     return Err(crate::types::JsonError::new(
                         "T0410",
@@ -117,15 +116,15 @@ pub(super) fn register(registry: &mut HashMap<String, JsonFunction>) {
                     ));
                 }
                 math::max(args.first().unwrap_or(&JsonValue::Undefined))
-            },
-        ))),
+            })
+            .streamable("max"),
+        )),
     );
 
     registry.insert(
         "min".to_string(),
-        JsonFunction::new(Arc::new(BuiltinCallable::sync_fn_without_focus(
-            None,
-            |args| {
+        JsonFunction::new(Arc::new(
+            BuiltinCallable::sync_fn_without_focus(None, |args| {
                 if args.len() > 1 {
                     return Err(crate::types::JsonError::new(
                         "T0410",
@@ -133,15 +132,15 @@ pub(super) fn register(registry: &mut HashMap<String, JsonFunction>) {
                     ));
                 }
                 math::min(args.first().unwrap_or(&JsonValue::Undefined))
-            },
-        ))),
+            })
+            .streamable("min"),
+        )),
     );
 
     registry.insert(
         "count".to_string(),
-        JsonFunction::new(Arc::new(BuiltinCallable::sync_fn_without_focus(
-            None,
-            |args| {
+        JsonFunction::new(Arc::new(
+            BuiltinCallable::sync_fn_without_focus(None, |args| {
                 if args.len() > 1 {
                     return Err(crate::types::JsonError::new(
                         "T0410",
@@ -151,8 +150,9 @@ pub(super) fn register(registry: &mut HashMap<String, JsonFunction>) {
                 Ok(math::count_value(
                     args.first().unwrap_or(&JsonValue::Undefined),
                 ))
-            },
-        ))),
+            })
+            .streamable("count"),
+        )),
     );
 
     registry.insert(

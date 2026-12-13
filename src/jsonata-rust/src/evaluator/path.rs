@@ -546,17 +546,7 @@ fn apply_tuple_stage<'a>(
                         local.insert(k.clone(), v.clone());
                     }
                     let res = eval(expr, input, &tuple.value, functions, &local).await?;
-                    if let Some(numbers) = numeric_indices(&res) {
-                        for raw in numbers {
-                            let mut ii = raw.floor() as i64;
-                            if ii < 0 {
-                                ii += len;
-                            }
-                            if ii == index as i64 {
-                                kept.push(tuple.clone());
-                            }
-                        }
-                    } else if is_truthy(&res) {
+                    for _ in 0..predicate_matches(&res, index, len) {
                         kept.push(tuple.clone());
                     }
                 }
@@ -764,14 +754,10 @@ fn evaluate_filter<'a>(
     bindings: &'a Bindings,
 ) -> BoxFuture<'a, Result<JsonValue, Error>> {
     Box::pin(async move {
-        let len = match current {
-            JsonValue::Array(a) => a.elements.len(),
-            _ => sequence_items(current).len(),
-        } as i64;
-
         // Fast path: literal numeric predicate selects a single positional index.
         if expr.get("type").and_then(Value::as_str) == Some("number") {
             if let Some(raw) = expr.get("value").and_then(Value::as_f64) {
+                let len = sequence_len(current);
                 let mut index = raw.floor() as i64;
                 if index < 0 {
                     index += len;
@@ -798,23 +784,10 @@ fn evaluate_filter<'a>(
         }
 
         let mut kept: Vec<JsonValue> = Vec::new();
-        for (index, item) in path_items(current, false) {
-            let res = eval(expr, input, &item, functions, bindings).await?;
-            let numbers = numeric_indices(&res);
-            if let Some(numbers) = numbers {
-                for raw in numbers {
-                    let mut ii = raw.floor() as i64;
-                    if ii < 0 {
-                        ii += len;
-                    }
-                    if ii == index as i64 {
-                        kept.push(item.as_ref().clone());
-                    }
-                }
-            } else if is_truthy(&res) {
-                kept.push(item.as_ref().clone());
-            }
-        }
+        visit_matches(expr, input, current, functions, bindings, |item| {
+            kept.push(item.clone())
+        })
+        .await?;
         // Upstream `evaluateFilter` always returns a sequence; the singleton-collapse
         // is performed later by `evaluate`/`normalize_sequence` (unless keepArray).
         if kept.is_empty() {
@@ -824,25 +797,60 @@ fn evaluate_filter<'a>(
     })
 }
 
-/// Returns the numeric values of `value` if it is a number or an array whose
-/// elements are all numbers (matching upstream `isNumeric` / `isArrayOfNumbers`).
-fn numeric_indices(value: &JsonValue) -> Option<Vec<f64>> {
+fn sequence_len(current: &JsonValue) -> i64 {
+    match current {
+        JsonValue::Array(a) => a.elements.len() as i64,
+        JsonValue::Undefined => 0,
+        _ => 1,
+    }
+}
+
+/// Emit matches in source order. Numeric predicates can emit one item multiple times.
+pub(super) async fn visit_matches(
+    expr: &Value,
+    input: &JsonValue,
+    current: &JsonValue,
+    functions: &Functions,
+    bindings: &Bindings,
+    mut emit: impl FnMut(&JsonValue),
+) -> Result<(), Error> {
+    let len = sequence_len(current);
+    for (index, item) in path_items(current, false) {
+        let res = eval(expr, input, &item, functions, bindings).await?;
+        for _ in 0..predicate_matches(&res, index, len) {
+            emit(&item);
+        }
+    }
+    Ok(())
+}
+
+/// Positional predicates can repeat indices. Mixed arrays instead use the
+/// truthiness of the whole value, so emit only after checking all elements.
+fn predicate_matches(value: &JsonValue, index: usize, len: i64) -> usize {
+    let matches = |number: f64| {
+        let pos = number.floor() as i64;
+        let absolute = if pos < 0 { len + pos } else { pos };
+        usize::from(absolute == index as i64)
+    };
     match value {
-        JsonValue::Number(num) if num.is_finite() => Some(vec![*num]),
-        JsonValue::Array(array) => {
-            if array.elements.is_empty() {
-                return None;
+        JsonValue::Number(n) if n.is_finite() => matches(*n),
+        JsonValue::Array(array) if !array.elements.is_empty() => {
+            if let Some((min, max)) = array.elements.range_bounds() {
+                // A contiguous range can contain both i and its negative alias.
+                let range = min..=max;
+                return usize::from(range.contains(&(index as f64)))
+                    + usize::from(range.contains(&((index as i64 - len) as f64)));
             }
-            let mut numbers = Vec::with_capacity(array.elements.len());
-            for element in &array.elements {
-                match element {
-                    JsonValue::Number(num) if num.is_finite() => numbers.push(*num),
-                    _ => return None,
+            let mut count = 0;
+            for item in array.elements.values() {
+                match item.as_ref() {
+                    JsonValue::Number(n) if n.is_finite() => count += matches(*n),
+                    _ => return usize::from(is_truthy(value)),
                 }
             }
-            Some(numbers)
+            count
         }
-        _ => None,
+        _ => usize::from(is_truthy(value)),
     }
 }
 

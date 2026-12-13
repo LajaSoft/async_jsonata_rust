@@ -12,6 +12,15 @@ mod math;
 mod regex;
 mod strings;
 
+/// Check the actual registry entry, including replacements and aliases.
+pub(crate) fn stream_name(function: &JsonFunction) -> Option<&'static str> {
+    function
+        .as_callable()
+        .as_any()
+        .downcast_ref::<callable::BuiltinCallable>()?
+        .stream_name
+}
+
 pub(crate) fn needs_call_focus(function: &JsonFunction) -> bool {
     function
         .as_callable()

@@ -132,6 +132,29 @@ let input = JsonValue::Array(JsonArray::from_elements(slots, false, false));
   `elements[i]`, `.iter()`, and operations requiring contiguous input, can
   materialize the entire array. Use `into_vec()` for an owned dense vector.
 
+### Streaming map and filter
+
+The evaluator can pass values directly from the final `$map`, `$filter`, or
+predicate to `$count`, `$sum`, `$average`, `$min`, and `$max`. This also works
+with the `~>` operator and simple filtered object fields. For example,
+
+```jsonata
+$count([1..10000000][$ % 2 = 0])
+$sum($map([1..10000000], function($x){ $x * 2 }))
+[1..10000000] ~> $filter(function($x){ $x % 2 = 0 }) ~> $count()
+```
+
+Each line is a separate expression. The consumer keeps bounded state. A single
+result is retained until the second item arrives because JSONata unwraps a
+singleton sequence, and its value may itself be an array. A nonnegative literal
+index or `[-1]` directly following a map, filter or predicate can also select
+one result without collecting the sequence. Callbacks still run in order, even
+after an index has matched, so later errors and side effects remain observable.
+
+Returning an array, reusing an intermediate binding, or passing a sequence
+to another callback stage can still require materialization. Only the final
+eligible stage is streamed. Overridden built-ins use normal function calls.
+
 ## Docs and links
 - Published on crates.io: <https://crates.io/crates/async_jsonata_rust>
   (API docs on <https://docs.rs/async_jsonata_rust>).

@@ -12,6 +12,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   still accept vectors. See the README for migration and sparse slot semantics.
 - Keep ranges, repeats, sparse slots and concatenated segments virtual during
   counting, indexing, reversal and supported aggregations.
+- Stream terminal maps, filters and predicates into built-in aggregates and
+  selected literal indices. Preserve callback order and singleton semantics.
 
 ### Fixed
 - Return D2014 for oversized ranges whose length overflows signed 64-bit arithmetic.

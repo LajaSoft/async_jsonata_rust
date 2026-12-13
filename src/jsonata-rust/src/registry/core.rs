@@ -129,20 +129,26 @@ pub(super) fn register(registry: &mut HashMap<String, JsonFunction>) {
 
     registry.insert(
         "map".to_string(),
-        JsonFunction::new(Arc::new(BuiltinCallable::async_fn(Some(2), |ctx, args| {
-            let array = arg(args, 0);
-            let func = arg(args, 1);
-            Box::pin(core::map(ctx, array, func))
-        }))),
+        JsonFunction::new(Arc::new(
+            BuiltinCallable::async_fn(Some(2), |ctx, args| {
+                let array = arg(args, 0);
+                let func = arg(args, 1);
+                Box::pin(core::map(ctx, array, func))
+            })
+            .streamable("map"),
+        )),
     );
 
     registry.insert(
         "filter".to_string(),
-        JsonFunction::new(Arc::new(BuiltinCallable::async_fn(Some(2), |ctx, args| {
-            let array = arg(args, 0);
-            let func = arg(args, 1);
-            Box::pin(core::filter(ctx, array, func))
-        }))),
+        JsonFunction::new(Arc::new(
+            BuiltinCallable::async_fn(Some(2), |ctx, args| {
+                let array = arg(args, 0);
+                let func = arg(args, 1);
+                Box::pin(core::filter(ctx, array, func))
+            })
+            .streamable("filter"),
+        )),
     );
 
     registry.insert(

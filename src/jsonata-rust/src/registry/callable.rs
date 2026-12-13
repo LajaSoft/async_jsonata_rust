@@ -4,6 +4,7 @@ use crate::types::{FunctionContext, JsonCallable, JsonError, JsonValue};
 
 #[derive(Clone)]
 pub(super) struct BuiltinCallable {
+    pub(super) stream_name: Option<&'static str>,
     call_focus: bool,
     arity: Option<usize>,
     pub(super) handler: fn(&[JsonValue]) -> Result<JsonValue, JsonError>,
@@ -13,6 +14,11 @@ pub(super) struct BuiltinCallable {
 }
 
 impl BuiltinCallable {
+    pub(super) fn streamable(mut self, name: &'static str) -> Self {
+        self.stream_name = Some(name);
+        self
+    }
+
     pub(super) fn needs_call_focus(&self) -> bool {
         self.call_focus
     }
@@ -22,6 +28,7 @@ impl BuiltinCallable {
         handler: fn(&[JsonValue]) -> Result<JsonValue, JsonError>,
     ) -> Self {
         Self {
+            stream_name: None,
             call_focus: true,
             arity,
             handler,
@@ -49,6 +56,7 @@ impl BuiltinCallable {
         ) -> BoxFuture<'static, Result<JsonValue, JsonError>>,
     ) -> Self {
         Self {
+            stream_name: None,
             call_focus: true,
             arity,
             handler: |_| Ok(JsonValue::Undefined),

@@ -24,6 +24,7 @@ mod lambda;
 mod ops;
 mod path;
 mod signature;
+mod stream;
 mod transform;
 mod value;
 
@@ -195,6 +196,17 @@ pub(super) fn eval<'a>(
     functions: &'a Functions,
     bindings: &'a Bindings,
 ) -> BoxFuture<'a, Result<JsonValue, Error>> {
+    eval_inner(node, input, focus, functions, bindings, 0)
+}
+
+fn eval_inner<'a>(
+    node: &'a Value,
+    input: &'a JsonValue,
+    focus: &'a JsonValue,
+    functions: &'a Functions,
+    bindings: &'a Bindings,
+    deferred_predicates: usize,
+) -> BoxFuture<'a, Result<JsonValue, Error>> {
     let red_zone = bindings.budget().stack_red_zone();
     let grow_size = bindings.budget().stack_grow_size();
     Box::pin(GrowStack {
@@ -202,6 +214,13 @@ pub(super) fn eval<'a>(
         grow_size,
         inner: async move {
             let node_type = node.get("type").and_then(Value::as_str).unwrap_or_default();
+
+            let predicates = node.get("predicate").and_then(Value::as_array);
+            if deferred_predicates == 0 && predicates.is_some() {
+                if let Some(stream) = stream::indexed(node, input, focus, functions, bindings) {
+                    return stream.await;
+                }
+            }
 
             // A filter can select from a bound variable without first copying its
             // entire value. Keep ownership at the evaluator's result boundary.
@@ -277,8 +296,11 @@ pub(super) fn eval<'a>(
                 }?)
             };
 
-            if let Some(predicates) = node.get("predicate").and_then(Value::as_array) {
-                for predicate in predicates {
+            if let Some(predicates) = predicates {
+                for (index, predicate) in predicates.iter().enumerate() {
+                    if index + deferred_predicates == predicates.len() {
+                        return Ok(result.into_owned());
+                    }
                     let expr = predicate.get("expr").unwrap_or(predicate);
                     result = Cow::Owned(
                         path::apply_predicate_expr(expr, input, &result, functions, bindings)

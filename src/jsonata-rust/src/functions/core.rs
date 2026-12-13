@@ -424,52 +424,81 @@ fn build_hof_args(
     args
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum Transform {
+    Map,
+    Filter,
+}
+
+impl Transform {
+    pub(crate) async fn visit(
+        self,
+        ctx: FunctionContext,
+        array: &JsonValue,
+        func: &JsonValue,
+        mut emit: impl FnMut(JsonValue),
+    ) -> Result<(), JsonError> {
+        let name = match self {
+            Self::Map => "map",
+            Self::Filter => "filter",
+        };
+        let arr = match array {
+            JsonValue::Undefined => return Ok(()),
+            JsonValue::Array(arr) => arr,
+            _ => {
+                return Err(JsonError::new(
+                    "D3050",
+                    format!("${name}() expects the first argument to be an array"),
+                ))
+            }
+        };
+        let JsonValue::Function(callable) = func else {
+            return Err(JsonError::new(
+                "D3050",
+                format!("${name}() expects the second argument to be a function"),
+            ));
+        };
+        for (index, item) in arr.elements.entries() {
+            let args = build_hof_args(
+                callable,
+                item.as_ref().clone(),
+                Some(JsonValue::Number(index as f64)),
+                Some(array),
+            );
+            let result = callable.call_forced(ctx.clone(), args).await?;
+            match self {
+                Self::Map if !result.is_undefined() => emit(result),
+                Self::Filter if matches!(boolean(&result), JsonValue::Bool(true)) => {
+                    emit(item.into_owned())
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    async fn collect(
+        self,
+        ctx: FunctionContext,
+        array: JsonValue,
+        func: JsonValue,
+    ) -> Result<JsonValue, JsonError> {
+        if array.is_undefined() {
+            return Ok(JsonValue::Undefined);
+        }
+        let mut values = Vec::new();
+        self.visit(ctx, &array, &func, |value| values.push(value))
+            .await?;
+        Ok(JsonValue::sequence(values))
+    }
+}
+
 pub async fn map(
     ctx: FunctionContext,
     array: JsonValue,
     func: JsonValue,
 ) -> Result<JsonValue, JsonError> {
-    let (arr, container) = match array {
-        JsonValue::Undefined => return Ok(JsonValue::Undefined),
-        JsonValue::Array(arr) => {
-            let container = JsonValue::Array(arr.clone());
-            (arr, container)
-        }
-        _ => {
-            return Err(JsonError::new(
-                "D3050",
-                "$map() expects the first argument to be an array",
-            ))
-        }
-    };
-
-    let callable = match func {
-        JsonValue::Function(func) => func,
-        _ => {
-            return Err(JsonError::new(
-                "D3050",
-                "$map() expects the second argument to be a function",
-            ))
-        }
-    };
-
-    let mut results = Vec::new();
-
-    for (index, element) in arr.elements.entries() {
-        let args = build_hof_args(
-            &callable,
-            element.into_owned(),
-            Some(JsonValue::Number(index as f64)),
-            Some(&container),
-        );
-
-        let value = callable.call_forced(ctx.clone(), args).await?;
-        if !value.is_undefined() {
-            results.push(value);
-        }
-    }
-
-    Ok(JsonValue::Array(JsonArray::new(results, true, false)))
+    Transform::Map.collect(ctx, array, func).await
 }
 
 pub async fn filter(
@@ -477,44 +506,7 @@ pub async fn filter(
     array: JsonValue,
     func: JsonValue,
 ) -> Result<JsonValue, JsonError> {
-    let arr = match array {
-        JsonValue::Undefined => return Ok(JsonValue::Undefined),
-        JsonValue::Array(arr) => arr,
-        _ => {
-            return Err(JsonError::new(
-                "D3050",
-                "$filter() expects the first argument to be an array",
-            ))
-        }
-    };
-
-    let callable = match func {
-        JsonValue::Function(func) => func,
-        _ => {
-            return Err(JsonError::new(
-                "D3050",
-                "$filter() expects the second argument to be a function",
-            ))
-        }
-    };
-
-    let container = JsonValue::Array(arr.clone());
-    let mut results: Vec<JsonValue> = Vec::new();
-
-    for (index, entry) in arr.elements.entries() {
-        let args = build_hof_args(
-            &callable,
-            entry.as_ref().clone(),
-            Some(JsonValue::Number(index as f64)),
-            Some(&container),
-        );
-        let predicate = callable.call_forced(ctx.clone(), args).await?;
-        if matches!(boolean(&predicate), JsonValue::Bool(true)) {
-            results.push(entry.as_ref().clone());
-        }
-    }
-
-    Ok(JsonValue::Array(JsonArray::new(results, true, false)))
+    Transform::Filter.collect(ctx, array, func).await
 }
 
 pub async fn single(

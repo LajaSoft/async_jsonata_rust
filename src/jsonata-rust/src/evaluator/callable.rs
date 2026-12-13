@@ -394,6 +394,13 @@ fn eval_function_internal<'a>(
             .and_then(Value::as_array)
             .ok_or_else(|| Error::new("E2007", "Function node missing arguments"))?;
 
+        if let (None, [arg]) = (&applyto, arguments.as_slice()) {
+            if let Some(stream) = super::stream::plan(node, arg, input, focus, functions, bindings)
+            {
+                return stream.await;
+            }
+        }
+
         let mut args = Vec::with_capacity(arguments.len());
         for arg in arguments {
             args.push(eval(arg, input, focus, functions, bindings).await?);
@@ -448,7 +455,11 @@ fn eval_function_internal<'a>(
 }
 
 /// Adds missing source metadata while preserving the original error message.
-fn decorate_call_error(err: crate::types::JsonError, node: &Value, procedure: &Value) -> Error {
+pub(super) fn decorate_call_error(
+    err: crate::types::JsonError,
+    node: &Value,
+    procedure: &Value,
+) -> Error {
     let position = node
         .get("position")
         .and_then(Value::as_u64)
@@ -463,7 +474,7 @@ fn decorate_call_error(err: crate::types::JsonError, node: &Value, procedure: &V
 
 /// Invokes a callable, driving tail thunks only at ordinary call sites.
 /// A tail step returns its thunk for the outer trampoline to drive iteratively.
-fn call_context(
+pub(super) fn call_context(
     callable: &JsonFunction,
     focus: &JsonValue,
     bindings: &Bindings,
@@ -507,7 +518,7 @@ fn finish_call<'a>(
 /// in a process-wide table built on first use. Re-parsing them per call used to
 /// dominate the cost of mapping a built-in over a large sequence
 /// (e.g. `[1..2e5].$string()`), because `Signature::parse` compiles a regex.
-fn builtin_signature(name: &str) -> Option<&'static super::signature::Signature> {
+pub(super) fn builtin_signature(name: &str) -> Option<&'static super::signature::Signature> {
     use std::collections::HashMap;
     use std::sync::OnceLock;
 
@@ -815,6 +826,16 @@ pub(super) fn eval_apply<'a>(
         let rhs = node
             .get("rhs")
             .ok_or_else(|| Error::new("E2010", "Apply node missing rhs"))?;
+
+        if rhs
+            .get("arguments")
+            .and_then(Value::as_array)
+            .is_some_and(Vec::is_empty)
+        {
+            if let Some(stream) = super::stream::plan(rhs, lhs, input, focus, functions, bindings) {
+                return stream.await;
+            }
+        }
 
         let base = eval(lhs, input, focus, functions, bindings).await?;
 

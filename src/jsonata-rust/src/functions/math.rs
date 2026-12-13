@@ -98,27 +98,70 @@ fn is_undefined_marker(value: &JsonValue) -> bool {
 }
 
 #[derive(Clone, Copy)]
-enum Aggregate {
+pub(crate) enum Aggregate {
     Min,
     Max,
     Sum,
     Average,
 }
 
-fn aggregate(value: &JsonValue, op: Aggregate) -> Result<JsonValue, JsonError> {
-    let invalid = || JsonError::new("T0412", "Argument of function must be an array of numbers");
-    let mut count = 0usize;
-    let mut total = match op {
-        Aggregate::Min => f64::INFINITY,
-        Aggregate::Max => f64::NEG_INFINITY,
-        _ => 0.0,
-    };
+pub(crate) struct NumericFold {
+    op: Aggregate,
+    count: usize,
+    total: f64,
+}
+
+fn invalid_element() -> JsonError {
+    JsonError::new("T0412", "Argument of function must be an array of numbers")
+}
+
+impl NumericFold {
+    pub(crate) fn new(op: Aggregate) -> Self {
+        let total = match op {
+            Aggregate::Min => f64::INFINITY,
+            Aggregate::Max => f64::NEG_INFINITY,
+            _ => 0.0,
+        };
+        Self {
+            op,
+            count: 0,
+            total,
+        }
+    }
+
+    pub(crate) fn push(&mut self, item: &JsonValue) -> Result<(), JsonError> {
+        let JsonValue::Number(n) = item else {
+            return Err(invalid_element());
+        };
+        self.total = match self.op {
+            Aggregate::Min => self.total.min(*n),
+            Aggregate::Max => self.total.max(*n),
+            _ => self.total + n,
+        };
+        self.count += 1;
+        Ok(())
+    }
+
+    pub(crate) fn finish(self) -> JsonValue {
+        if self.count == 0 {
+            return JsonValue::Undefined;
+        }
+        JsonValue::Number(match self.op {
+            Aggregate::Sum => normalize_js_number(self.total),
+            Aggregate::Average => normalize_js_number(self.total / self.count as f64),
+            _ => self.total,
+        })
+    }
+}
+
+pub(crate) fn aggregate(value: &JsonValue, op: Aggregate) -> Result<JsonValue, JsonError> {
+    let mut fold = NumericFold::new(op);
     match value {
         JsonValue::Undefined | JsonValue::Null => return Ok(JsonValue::Undefined),
         _ if is_undefined_marker(value) => return Ok(JsonValue::Undefined),
         JsonValue::Number(n) => {
-            total = *n;
-            count = 1;
+            fold.total = *n;
+            fold.count = 1;
         }
         JsonValue::Array(array) => {
             if let Some((min, max)) = array.elements.range_bounds() {
@@ -141,20 +184,11 @@ fn aggregate(value: &JsonValue, op: Aggregate) -> Result<JsonValue, JsonError> {
                     _ => {}
                 }
             }
-            array.elements.try_for_each_present(|item| {
-                let JsonValue::Number(n) = item else {
-                    return Err(invalid());
-                };
-                total = match op {
-                    Aggregate::Min => total.min(*n),
-                    Aggregate::Max => total.max(*n),
-                    _ => total + n,
-                };
-                count += 1;
-                Ok(())
-            })?;
+            array
+                .elements
+                .try_for_each_present(|item| fold.push(item))?;
         }
-        _ if matches!(op, Aggregate::Min | Aggregate::Max) => return Err(invalid()),
+        _ if matches!(op, Aggregate::Min | Aggregate::Max) => return Err(invalid_element()),
         _ => {
             return Err(JsonError::new(
                 "T0410",
@@ -162,14 +196,7 @@ fn aggregate(value: &JsonValue, op: Aggregate) -> Result<JsonValue, JsonError> {
             ))
         }
     }
-    if count == 0 {
-        return Ok(JsonValue::Undefined);
-    }
-    Ok(JsonValue::Number(match op {
-        Aggregate::Sum => normalize_js_number(total),
-        Aggregate::Average => normalize_js_number(total / count as f64),
-        _ => total,
-    }))
+    Ok(fold.finish())
 }
 
 pub fn max(value: &JsonValue) -> Result<JsonValue, JsonError> {
