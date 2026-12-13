@@ -134,6 +134,14 @@ impl JsonCallable for LambdaCallable {
             args
         };
 
+        if let Some(value) = self
+            .body
+            .numeric()
+            .and_then(|program| program.run(args.first()?))
+        {
+            return Box::pin(async move { Ok(value) });
+        }
+
         let mut call_bindings = Bindings::child(Arc::clone(&self.captured_bindings));
         if let Some(frames) = &ctx.frames {
             call_bindings.frames = frames.clone();

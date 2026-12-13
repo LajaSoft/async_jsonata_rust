@@ -815,8 +815,12 @@ pub(super) async fn visit_matches(
     mut emit: impl FnMut(&JsonValue),
 ) -> Result<(), Error> {
     let len = sequence_len(current);
+    let program = expr.numeric();
     for (index, item) in path_items(current, false) {
-        let res = eval(expr, input, &item, functions, bindings).await?;
+        let res = match program.and_then(|code| code.run(&item)) {
+            Some(result) => result,
+            None => eval(expr, input, &item, functions, bindings).await?,
+        };
         for _ in 0..predicate_matches(&res, index, len) {
             emit(&item);
         }

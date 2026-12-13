@@ -25,6 +25,7 @@ pub(crate) enum Value {
 #[derive(Clone, Debug)]
 pub(crate) struct Object {
     fields: Vec<(String, Value)>,
+    numeric: Option<Arc<crate::predicate::Program>>,
     eval: Option<Result<Arc<Value>, ParserError>>,
     datetime: Option<(
         String,
@@ -160,9 +161,11 @@ impl Value {
                     .collect();
                 let mut result = Self::Object(Object {
                     fields,
+                    numeric: None,
                     eval: prepared_eval,
                     datetime: None,
                 });
+                result.prepare_numeric();
                 result.prepare_datetime(1);
                 if result.get("type").and_then(Self::as_str) == Some("apply") {
                     if let Some(object) = result.as_object_mut() {
@@ -176,6 +179,47 @@ impl Value {
                 result
             }
         }
+    }
+
+    fn prepare_numeric(&mut self) {
+        let Some(parent) = self.as_object_mut() else {
+            return;
+        };
+        let (field, variable) = match parent.get("type").and_then(Self::as_str) {
+            Some("filter") => ("expr", ""),
+            Some("lambda") => {
+                let Some([arg]) = parent
+                    .get("arguments")
+                    .and_then(Self::as_array)
+                    .map(Vec::as_slice)
+                else {
+                    return;
+                };
+                let Some(name) = arg.get("value").and_then(Self::as_str) else {
+                    return;
+                };
+                if name.is_empty() || name.starts_with('$') {
+                    return;
+                }
+                ("body", name)
+            }
+            _ => return,
+        };
+        let Some(program) = parent
+            .get(field)
+            .and_then(|node| crate::predicate::Program::compile(node, variable))
+        else {
+            return;
+        };
+        if let Some((_, Self::Object(node))) =
+            parent.fields.iter_mut().find(|(key, _)| key == field)
+        {
+            node.numeric = Some(Arc::new(program));
+        }
+    }
+
+    pub(crate) fn numeric(&self) -> Option<&crate::predicate::Program> {
+        self.as_object()?.numeric.as_deref()
     }
 
     pub(crate) fn to_json(&self) -> serde_json::Value {

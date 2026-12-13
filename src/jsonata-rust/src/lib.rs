@@ -89,6 +89,7 @@ mod evaluator;
 mod execution;
 pub mod functions;
 pub mod parser;
+mod predicate;
 pub mod registry;
 pub mod types;
 

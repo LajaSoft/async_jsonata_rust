@@ -127,3 +127,24 @@ AST on every iteration; evaluation-only diagnosis reuses its prepared program.
 Generated date regexes, integer/date picture analysis and dynamically supplied
 matcher descriptions remain runtime work and are separate optimization targets.
 No additional dependency or public API change is required.
+
+## Numeric predicates
+
+Build the release worker in the dev container and run the focused comparison:
+
+```bash
+docker compose run --rm --no-deps --workdir /workspace/src/jsonata-rust dev cargo build --release --locked --example benchmark_suite
+docker compose run --rm --no-deps benchmark-js node benchmarks/predicates.cjs
+```
+
+Pass the path to a previous release worker as the first script argument to
+include a Rust baseline. The path must be accessible in the container.
+The script checks results on 100,000 numbers, rotates engine order, and
+reports the median and raw microseconds for five prepared evaluations after
+two warmups. The last case uses a dynamic threshold as an interpreter control.
+These timings are separate from the official suite.
+
+Simple numeric filters and single-parameter lambda bodies share a prepared
+instruction sequence across expression clones. Each call uses a local operand
+stack. The general evaluator handles expressions with external bindings or
+calls, operands of other types, and non-finite intermediate results.

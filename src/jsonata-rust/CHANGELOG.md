@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   counting, indexing, reversal and supported aggregations.
 - Stream terminal maps, filters and predicates into built-in aggregates and
   selected literal indices. Preserve callback order and singleton semantics.
+- Compile pure numeric predicates and single-parameter arithmetic lambdas once per expression.
 
 ### Fixed
 - Return D2014 for oversized ranges whose length overflows signed 64-bit arithmetic.
