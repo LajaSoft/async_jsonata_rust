@@ -20,6 +20,8 @@ pub(crate) enum Value {
     Object(Object),
     Function(Arc<RegexLiteral>),
     Signature(Arc<LambdaSignature>),
+    // Closures share executable code. Captured data belongs to each invocation.
+    LambdaBody(Arc<Value>),
 }
 
 #[derive(Clone, Debug)]
@@ -90,7 +92,7 @@ impl Value {
             }
             serde_json::Value::Object(fields) => {
                 let regex = fields.get("type").and_then(serde_json::Value::as_str) == Some("regex");
-                let signature =
+                let lambda =
                     fields.get("type").and_then(serde_json::Value::as_str) == Some("lambda");
                 let prepared_eval = if fields.get("type").and_then(serde_json::Value::as_str)
                     == Some("function")
@@ -147,7 +149,8 @@ impl Value {
                                     function,
                                 }))
                             }
-                            "signature" if signature => {
+                            "body" if lambda => Self::LambdaBody(Arc::new(Self::compile(value))),
+                            "signature" if lambda => {
                                 let serde_json::Value::String(source) = value else {
                                     unreachable!("parsed signature is a string")
                                 };
@@ -211,8 +214,11 @@ impl Value {
         else {
             return;
         };
-        if let Some((_, Self::Object(node))) =
-            parent.fields.iter_mut().find(|(key, _)| key == field)
+        if let Some(node) = parent
+            .fields
+            .iter_mut()
+            .find(|(key, _)| key == field)
+            .and_then(|(_, value)| value.as_object_mut())
         {
             node.numeric = Some(Arc::new(program));
         }
@@ -241,6 +247,7 @@ impl Value {
             Self::Function(regex) => {
                 serde_json::json!({"pattern": regex.pattern, "flags": regex.flags})
             }
+            Self::LambdaBody(body) => body.to_json(),
             Self::Signature(signature) => serde_json::Value::String(signature.source.clone()),
         }
     }
@@ -293,12 +300,14 @@ impl Value {
     pub(crate) fn as_object(&self) -> Option<&Object> {
         match self {
             Self::Object(value) => Some(value),
+            Self::LambdaBody(body) => body.as_object(),
             _ => None,
         }
     }
     pub(crate) fn as_object_mut(&mut self) -> Option<&mut Object> {
         match self {
             Self::Object(value) => Some(value),
+            Self::LambdaBody(body) => Arc::make_mut(body).as_object_mut(),
             _ => None,
         }
     }
@@ -359,6 +368,22 @@ impl Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn typed_lambda_clones_share_code_and_preserve_the_public_ast() {
+        let source = "function($x)<n:n>{$x*2}";
+        let public = crate::parser::parse_expression(source, false).unwrap();
+        let compiled = Value::compile(public.clone());
+        let cloned = compiled.clone();
+        assert_eq!(cloned.to_json(), public);
+        let (Some(Value::LambdaBody(a)), Some(Value::LambdaBody(b))) =
+            (compiled.get("body"), cloned.get("body"))
+        else {
+            panic!("missing lambda bodies")
+        };
+        assert!(Arc::ptr_eq(a, b));
+        assert!(a.numeric().is_some());
+    }
 
     #[test]
     fn date_masks_are_shared_by_ast_clones_without_changing_public_ast() {

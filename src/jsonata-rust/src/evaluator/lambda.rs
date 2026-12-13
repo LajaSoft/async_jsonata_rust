@@ -222,22 +222,16 @@ pub(super) fn eval_lambda(
     functions: &Functions,
     bindings: &Bindings,
 ) -> Result<JsonValue, Error> {
-    let arguments = node
+    let arg_names: Arc<[String]> = node
         .get("arguments")
         .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-    let mut arg_names = Vec::with_capacity(arguments.len());
-    for arg in arguments {
-        if let Some(name) = extract_lambda_arg_name(&arg) {
-            arg_names.push(name);
-        }
-    }
-
-    let body = node
-        .get("body")
-        .cloned()
-        .ok_or_else(|| Error::new("E2026", "Lambda missing body"))?;
+        .into_iter()
+        .flatten()
+        .filter_map(extract_lambda_arg_name)
+        .collect();
+    let Some(Value::LambdaBody(body)) = node.get("body") else {
+        return Err(Error::new("E2026", "Lambda missing body"));
+    };
     let signature = node
         .get("signature")
         .and_then(Value::as_signature)
@@ -250,8 +244,8 @@ pub(super) fn eval_lambda(
         Arc::new(focus.clone())
     };
     let callable = LambdaCallable {
-        arg_names: arg_names.into(),
-        body: Arc::new(body),
+        arg_names,
+        body: Arc::clone(body),
         is_thunk: node.get("thunk").and_then(Value::as_bool).unwrap_or(false),
         recursive_name: None,
         signature,

@@ -514,10 +514,7 @@ fn finish_call<'a>(
 /// Returns the parsed signature for a built-in function, if one is declared
 /// with a context (`-`) modifier or type constraints that affect evaluation.
 ///
-/// The compiled signatures (each of which owns a compiled `Regex`) are memoised
-/// in a process-wide table built on first use. Re-parsing them per call used to
-/// dominate the cost of mapping a built-in over a large sequence
-/// (e.g. `[1..2e5].$string()`), because `Signature::parse` compiles a regex.
+/// The type masks and argument cardinalities are shared across evaluations.
 pub(super) fn builtin_signature(name: &str) -> Option<&'static super::signature::Signature> {
     use std::collections::HashMap;
     use std::sync::OnceLock;

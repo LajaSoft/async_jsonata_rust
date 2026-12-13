@@ -70,7 +70,7 @@ pub(super) fn json_value_from_ast(value: &Value) -> JsonValue {
                     .collect(),
             ))
         }
-        Value::Function(_) | Value::Signature(_) => {
+        Value::Function(_) | Value::Signature(_) | Value::LambdaBody(_) => {
             unreachable!("prepared callable is not a JSON literal")
         }
     }

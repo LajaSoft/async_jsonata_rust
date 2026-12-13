@@ -148,3 +148,23 @@ Simple numeric filters and single-parameter lambda bodies share a prepared
 instruction sequence across expression clones. Each call uses a local operand
 stack. The general evaluator handles expressions with external bindings or
 calls, operands of other types, and non-finite intermediate results.
+
+## Function signatures
+
+Build the release worker as above. To compare the current worker with JS on
+all official `function-signatures` cases, run:
+
+```bash
+docker compose run --rm --no-deps -T benchmark-js node benchmarks/signatures.cjs
+```
+
+Pass up to two additional executable paths inside the container to include a
+baseline and a build with type masks alone. Use `-e REVERSE_ORDER=1` before
+`benchmark-js` to reverse the initial worker order. The script rotates the
+starting engine, checks fixture expectations and compares Rust outcomes with
+each other, including error messages and locations. The summary uses the
+same calibrated batches and JS/Rust ratios as the full suite. Two expected
+parse errors have no evaluation timing.
+
+The last four rows are separate controls for typed and untyped callbacks,
+a typed virtual range, and a built-in call. They do not enter the summary.

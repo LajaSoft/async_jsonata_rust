@@ -506,6 +506,7 @@ async function main() {
   console.log(JSON.stringify(result.summary, null, 2));
 }
 module.exports = {
+  measureCalibrated,
   Worker,
   loadCases,
   passes,
