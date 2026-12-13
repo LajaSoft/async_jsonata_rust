@@ -9,8 +9,7 @@ use crate::types::{JsonFunction, JsonValue};
 use super::arg;
 use super::callable::BuiltinCallable;
 use super::common::{
-    clone_json_value, format_now_custom, format_now_iso_utc, json_value_to_number,
-    number_to_json_value,
+    format_now_custom, format_now_iso_utc, json_value_to_number, number_to_json_value,
 };
 
 pub(super) fn register(registry: &mut HashMap<String, JsonFunction>) {
@@ -76,54 +75,66 @@ pub(super) fn register(registry: &mut HashMap<String, JsonFunction>) {
 
     registry.insert(
         "sum".to_string(),
-        JsonFunction::new(Arc::new(BuiltinCallable::sync_fn(None, |args| {
-            if args.len() != 1 {
-                return Err(crate::types::JsonError::new(
-                    "T0410",
-                    "Argument of function sum does not match function signature",
-                ));
-            }
-            math::sum_value(&arg(args, 0))
-        }))),
+        JsonFunction::new(Arc::new(BuiltinCallable::sync_fn_without_focus(
+            None,
+            |args| {
+                if args.len() != 1 {
+                    return Err(crate::types::JsonError::new(
+                        "T0410",
+                        "Argument of function sum does not match function signature",
+                    ));
+                }
+                math::sum_value(args.first().unwrap_or(&JsonValue::Undefined))
+            },
+        ))),
     );
 
     registry.insert(
         "average".to_string(),
-        JsonFunction::new(Arc::new(BuiltinCallable::sync_fn(None, |args| {
-            if args.len() != 1 {
-                return Err(crate::types::JsonError::new(
-                    "T0410",
-                    "Argument of function average does not match function signature",
-                ));
-            }
-            math::average(&arg(args, 0))
-        }))),
+        JsonFunction::new(Arc::new(BuiltinCallable::sync_fn_without_focus(
+            None,
+            |args| {
+                if args.len() != 1 {
+                    return Err(crate::types::JsonError::new(
+                        "T0410",
+                        "Argument of function average does not match function signature",
+                    ));
+                }
+                math::average(args.first().unwrap_or(&JsonValue::Undefined))
+            },
+        ))),
     );
 
     registry.insert(
         "max".to_string(),
-        JsonFunction::new(Arc::new(BuiltinCallable::sync_fn(None, |args| {
-            if args.len() > 1 {
-                return Err(crate::types::JsonError::new(
-                    "T0410",
-                    "Argument 2 of function max does not match function signature",
-                ));
-            }
-            math::max(&arg(args, 0))
-        }))),
+        JsonFunction::new(Arc::new(BuiltinCallable::sync_fn_without_focus(
+            None,
+            |args| {
+                if args.len() > 1 {
+                    return Err(crate::types::JsonError::new(
+                        "T0410",
+                        "Argument 2 of function max does not match function signature",
+                    ));
+                }
+                math::max(args.first().unwrap_or(&JsonValue::Undefined))
+            },
+        ))),
     );
 
     registry.insert(
         "min".to_string(),
-        JsonFunction::new(Arc::new(BuiltinCallable::sync_fn(None, |args| {
-            if args.len() > 1 {
-                return Err(crate::types::JsonError::new(
-                    "T0410",
-                    "Argument 2 of function min does not match function signature",
-                ));
-            }
-            math::min(&arg(args, 0))
-        }))),
+        JsonFunction::new(Arc::new(BuiltinCallable::sync_fn_without_focus(
+            None,
+            |args| {
+                if args.len() > 1 {
+                    return Err(crate::types::JsonError::new(
+                        "T0410",
+                        "Argument 2 of function min does not match function signature",
+                    ));
+                }
+                math::min(args.first().unwrap_or(&JsonValue::Undefined))
+            },
+        ))),
     );
 
     registry.insert(
@@ -179,7 +190,7 @@ pub(super) fn register(registry: &mut HashMap<String, JsonFunction>) {
         "clone".to_string(),
         JsonFunction::new(Arc::new(BuiltinCallable::sync_fn(Some(1), |args| {
             let input = arg(args, 0);
-            Ok(clone_json_value(&input))
+            Ok(input)
         }))),
     );
 

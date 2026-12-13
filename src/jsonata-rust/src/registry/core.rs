@@ -53,7 +53,10 @@ pub(super) fn register(registry: &mut HashMap<String, JsonFunction>) {
     registry.insert(
         "append".to_string(),
         JsonFunction::new(Arc::new(BuiltinCallable::sync_fn(Some(2), |args| {
-            Ok(core::append(&arg(args, 0), &arg(args, 1)))
+            core::try_append(
+                args.first().unwrap_or(&JsonValue::Undefined),
+                args.get(1).unwrap_or(&JsonValue::Undefined),
+            )
         }))),
     );
 

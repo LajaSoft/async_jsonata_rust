@@ -328,7 +328,7 @@ pub(super) fn eval<'a>(
                     if array.is_sequence {
                         return Ok(match array.elements.len() {
                             0 => JsonValue::Undefined,
-                            _ => JsonValue::Array(JsonArray::new(
+                            _ => JsonValue::Array(JsonArray::from_elements(
                                 array.elements.clone(),
                                 false,
                                 false,

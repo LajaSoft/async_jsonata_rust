@@ -104,7 +104,7 @@ pub use parser::{
 };
 pub use registry::{create_builtin_registry, lookup_builtin};
 pub use types::{
-    JsonArray, JsonCallable, JsonError, JsonFunction, JsonObject, JsonValue, JsonataArray,
-    JsonataCallable, JsonataFocus, JsonataFunction, JsonataObject, JsonataValue, NativeRef,
-    NativeType,
+    ArrayElements, JsonArray, JsonCallable, JsonError, JsonFunction, JsonObject, JsonValue,
+    JsonataArray, JsonataCallable, JsonataFocus, JsonataFunction, JsonataObject, JsonataValue,
+    NativeRef, NativeType,
 };

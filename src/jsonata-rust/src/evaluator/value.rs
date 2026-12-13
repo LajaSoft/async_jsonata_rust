@@ -34,9 +34,7 @@ pub(super) fn materialize_value(value: &mut JsonValue) {
     match value {
         JsonValue::Array(array) => {
             array.is_sequence = false;
-            for element in &mut array.elements {
-                materialize_value(element);
-            }
+            array.elements.visit_stored_mut(materialize_value);
         }
         JsonValue::Object(JsonObject(entries)) => {
             for (_, item) in entries {

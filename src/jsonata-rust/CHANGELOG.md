@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- **Breaking:** `JsonArray.elements` now uses `ArrayElements`. Dense constructors
+  still accept vectors. See the README for migration and sparse slot semantics.
+- Keep ranges, repeats, sparse slots and concatenated segments virtual during
+  counting, indexing, reversal and supported aggregations.
+
+### Fixed
+- Return D2014 for oversized ranges whose length overflows signed 64-bit arithmetic.
+
 ## [0.5.0] - 2026-12-13
 ### Changed
 - Reuse compiled regex literals, lambda signatures and date/time formats across evaluations.

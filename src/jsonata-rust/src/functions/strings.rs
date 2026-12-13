@@ -384,8 +384,9 @@ fn to_jsonata_value(value: &JsonValue) -> Result<Value, JsonError> {
         JsonValue::String(text) => Ok(Value::String(text.clone())),
         JsonValue::Array(JsonArray { elements, .. }) => {
             let converted = elements
-                .iter()
-                .map(|element| {
+                .values()
+                .map(|item| {
+                    let element = item.as_ref();
                     if matches!(element, JsonValue::Undefined) {
                         Ok(Value::Null)
                     } else {

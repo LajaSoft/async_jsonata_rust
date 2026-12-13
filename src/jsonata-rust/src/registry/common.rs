@@ -1,6 +1,6 @@
 use time::{OffsetDateTime, UtcOffset};
 
-use crate::types::{JsonObject, JsonValue};
+use crate::types::JsonValue;
 
 pub(super) fn json_value_to_number(value: &JsonValue) -> Option<f64> {
     match value {
@@ -75,21 +75,4 @@ pub(super) fn format_now_custom(now: OffsetDateTime, timezone: Option<&str>) -> 
         tz_hours,
         tz_minutes
     )
-}
-
-pub(super) fn clone_json_value(value: &JsonValue) -> JsonValue {
-    match value {
-        JsonValue::Array(array) => JsonValue::Array(crate::types::JsonArray::new(
-            array.elements.iter().map(clone_json_value).collect(),
-            array.is_sequence,
-            array.outer_wrapper,
-        )),
-        JsonValue::Object(JsonObject(entries)) => JsonValue::Object(JsonObject(
-            entries
-                .iter()
-                .map(|(key, item)| (key.clone(), clone_json_value(item)))
-                .collect(),
-        )),
-        other => other.clone(),
-    }
 }

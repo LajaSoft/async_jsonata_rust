@@ -128,7 +128,11 @@ fn stringify_value(value: &JsonValue) -> String {
         }
         JsonValue::String(text) => text.clone(),
         JsonValue::Array(array) => {
-            let parts: Vec<String> = array.elements.iter().map(stringify_value).collect();
+            let parts: Vec<String> = array
+                .elements
+                .values()
+                .map(|item| stringify_value(&item))
+                .collect();
             format!("[{}]", parts.join(","))
         }
         JsonValue::Object(JsonObject(entries)) => {
@@ -153,17 +157,15 @@ fn range_op(left: &JsonValue, right: &JsonValue) -> Result<JsonValue, Error> {
     if start > end {
         return Ok(JsonValue::Undefined);
     }
-    let size = end - start + 1;
+    let size = i128::from(end) - i128::from(start) + 1;
     if size > 10_000_000 {
         return Err(Error::new("D2014", format!("Range too large;value:{size}")));
     }
-    let mut current = start;
-    let mut out = Vec::with_capacity(size as usize);
-    while current <= end {
-        out.push(JsonValue::Number(current as f64));
-        current += 1;
-    }
-    Ok(JsonValue::Array(JsonArray::new(out, true, false)))
+    Ok(JsonValue::Array(JsonArray::from_elements(
+        crate::types::ArrayElements::range(start, size as usize),
+        true,
+        false,
+    )))
 }
 
 fn strict_integer_operand(
@@ -250,7 +252,10 @@ fn evaluate_includes(lhs: &JsonValue, rhs: &JsonValue) -> bool {
         return false;
     }
     match rhs {
-        JsonValue::Array(array) => array.elements.iter().any(|item| values_equal(lhs, item)),
+        JsonValue::Array(array) => array
+            .elements
+            .entries()
+            .any(|(_, item)| values_equal(lhs, &item)),
         other => values_equal(lhs, other),
     }
 }
@@ -271,9 +276,9 @@ pub(super) fn values_equal(left: &JsonValue, right: &JsonValue) -> bool {
                 return false;
             }
             a.elements
-                .iter()
-                .zip(b.elements.iter())
-                .all(|(lhs, rhs)| values_equal(lhs, rhs))
+                .values()
+                .zip(b.elements.values())
+                .all(|(lhs, rhs)| values_equal(&lhs, &rhs))
         }
         (JsonValue::Object(JsonObject(a)), JsonValue::Object(JsonObject(b))) => {
             if a.len() != b.len() {

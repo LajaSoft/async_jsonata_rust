@@ -10,7 +10,7 @@ use crate::types::{
 };
 
 fn clone_array_elements(array: &JsonArray) -> Vec<JsonValue> {
-    array.elements.clone()
+    array.elements.to_vec()
 }
 
 pub(crate) enum LookupResult<'a> {
@@ -84,25 +84,29 @@ pub fn lookup(input: &JsonValue, key: &str) -> JsonValue {
     lookup_ref(input, key).into_owned()
 }
 
+/// # Panics
+/// Panics if the combined length exceeds usize::MAX. Use [try_append] for virtual inputs.
 pub fn append(left: &JsonValue, right: &JsonValue) -> JsonValue {
+    try_append(left, right).expect("array length overflow")
+}
+
+pub fn try_append(left: &JsonValue, right: &JsonValue) -> Result<JsonValue, JsonError> {
     if left.is_undefined() {
-        return right.clone();
+        return Ok(right.clone());
     }
     if right.is_undefined() {
-        return left.clone();
+        return Ok(left.clone());
     }
 
-    let mut combined: Vec<JsonValue> = match left {
+    let elements = |value: &JsonValue| match value {
         JsonValue::Array(array) => array.elements.clone(),
-        value => vec![value.clone()],
+        value => vec![value.clone()].into(),
     };
-
-    match right {
-        JsonValue::Array(array) => combined.extend(array.elements.clone()),
-        value => combined.push(value.clone()),
-    }
-
-    JsonValue::Array(JsonArray::new(combined, false, false))
+    let mut combined = elements(left);
+    combined.append(elements(right))?;
+    Ok(JsonValue::Array(JsonArray::from_elements(
+        combined, false, false,
+    )))
 }
 
 pub fn append_jsonata(left: &JsonataValue, right: &JsonataValue) -> JsonataValue {
@@ -224,16 +228,12 @@ fn boolean_internal(value: &JsonValue) -> JsonValue {
         JsonValue::Array(array) => match array.elements.len() {
             0 => JsonValue::Bool(false),
             1 => boolean_internal(&array.elements[0]),
-            _ => {
-                let mut truthy = false;
-                for element in &array.elements {
-                    if matches!(boolean_internal(element), JsonValue::Bool(true)) {
-                        truthy = true;
-                        break;
-                    }
-                }
-                JsonValue::Bool(truthy)
-            }
+            _ => JsonValue::Bool(
+                array
+                    .elements
+                    .entries()
+                    .any(|(_, value)| matches!(boolean_internal(&value), JsonValue::Bool(true))),
+            ),
         },
         JsonValue::Object(JsonObject(props)) => JsonValue::Bool(!props.is_empty()),
         JsonValue::Function(_) => JsonValue::Bool(false),
@@ -309,14 +309,14 @@ pub fn sort_default(array: &JsonValue) -> Result<JsonValue, JsonError> {
     };
 
     if input_array.elements.len() <= 1 {
-        return Ok(JsonValue::Array(JsonArray::new(
+        return Ok(JsonValue::Array(JsonArray::from_elements(
             input_array.elements.clone(),
             false,
             false,
         )));
     }
 
-    let mut elements = input_array.elements.clone();
+    let mut elements = input_array.elements.to_vec();
     match ensure_homogeneous_sort_elements(&elements)? {
         SortDomain::Numbers => {
             elements.sort_by(|left, right| match (left, right) {
@@ -350,7 +350,7 @@ pub async fn sort(
     };
 
     if input_array.elements.len() <= 1 {
-        return Ok(JsonValue::Array(JsonArray::new(
+        return Ok(JsonValue::Array(JsonArray::from_elements(
             input_array.elements.clone(),
             false,
             false,
@@ -394,7 +394,7 @@ fn build_hof_args(
     callable: &JsonFunction,
     first: JsonValue,
     second: Option<JsonValue>,
-    third: Option<JsonValue>,
+    third: Option<&JsonValue>,
 ) -> Vec<JsonValue> {
     // A callback's arity determines how many of (value, index, array) it
     // receives, matching the reference engine's argument-count behaviour. A
@@ -417,7 +417,7 @@ fn build_hof_args(
 
     if arity >= 3 {
         if let Some(value) = third {
-            args.push(value);
+            args.push(value.clone());
         }
     }
 
@@ -453,14 +453,14 @@ pub async fn map(
         }
     };
 
-    let mut results = Vec::with_capacity(arr.elements.len());
+    let mut results = Vec::new();
 
-    for (index, element) in arr.elements.iter().enumerate() {
+    for (index, element) in arr.elements.entries() {
         let args = build_hof_args(
             &callable,
-            element.clone(),
+            element.into_owned(),
             Some(JsonValue::Number(index as f64)),
-            Some(container.clone()),
+            Some(&container),
         );
 
         let value = callable.call_forced(ctx.clone(), args).await?;
@@ -501,16 +501,16 @@ pub async fn filter(
     let container = JsonValue::Array(arr.clone());
     let mut results: Vec<JsonValue> = Vec::new();
 
-    for (index, entry) in arr.elements.iter().enumerate() {
+    for (index, entry) in arr.elements.entries() {
         let args = build_hof_args(
             &callable,
-            entry.clone(),
+            entry.as_ref().clone(),
             Some(JsonValue::Number(index as f64)),
-            Some(container.clone()),
+            Some(&container),
         );
         let predicate = callable.call_forced(ctx.clone(), args).await?;
         if matches!(boolean(&predicate), JsonValue::Bool(true)) {
-            results.push(entry.clone());
+            results.push(entry.as_ref().clone());
         }
     }
 
@@ -547,13 +547,13 @@ pub async fn single(
     let container = JsonValue::Array(arr.clone());
     let mut found: Option<JsonValue> = None;
 
-    for (index, entry) in arr.elements.iter().enumerate() {
+    for (index, entry) in arr.elements.entries() {
         let matches = if let Some(callable) = &callable {
             let args = build_hof_args(
                 callable,
-                entry.clone(),
+                entry.as_ref().clone(),
                 Some(JsonValue::Number(index as f64)),
-                Some(container.clone()),
+                Some(&container),
             );
             let value = callable.call_forced(ctx.clone(), args).await?;
             matches!(boolean(&value), JsonValue::Bool(true))
@@ -571,7 +571,7 @@ pub async fn single(
                     ),
                 ));
             }
-            found = Some(entry.clone());
+            found = Some(entry.as_ref().clone());
         }
     }
 
@@ -614,7 +614,10 @@ pub async fn fold_left(
     }
 
     let container = (arity >= 4).then(|| JsonValue::Array(array.clone()));
-    let mut elements = array.elements.into_iter().enumerate();
+    let mut elements = array
+        .elements
+        .entries()
+        .map(|(i, item)| (i, item.into_owned()));
     let mut accumulator = match init {
         JsonValue::Undefined => match elements.next() {
             Some((_, first)) => first,
@@ -665,7 +668,7 @@ pub async fn each(
                     &callable,
                     value.clone(),
                     Some(JsonValue::String(key.clone())),
-                    Some(container.clone()),
+                    Some(&container),
                 );
                 let result = callable.call_forced(ctx.clone(), args).await?;
                 if !result.is_undefined() {
@@ -675,12 +678,12 @@ pub async fn each(
         }
         JsonValue::Array(array) => {
             let container = JsonValue::Array(array.clone());
-            for (index, value) in array.elements.iter().enumerate() {
+            for (index, value) in array.elements.entries() {
                 let args = build_hof_args(
                     &callable,
-                    value.clone(),
+                    value.into_owned(),
                     Some(JsonValue::String(index.to_string())),
-                    Some(container.clone()),
+                    Some(&container),
                 );
                 let result = callable.call_forced(ctx.clone(), args).await?;
                 if !result.is_undefined() {
@@ -724,7 +727,7 @@ pub async fn sift(
                     &callable,
                     value.clone(),
                     Some(JsonValue::String(key.clone())),
-                    Some(container.clone()),
+                    Some(&container),
                 );
                 let predicate = callable.call_forced(ctx.clone(), args).await?;
                 if matches!(boolean(&predicate), JsonValue::Bool(true)) {
@@ -740,17 +743,17 @@ pub async fn sift(
         JsonValue::Array(array) => {
             let container = JsonValue::Array(array.clone());
             let mut result: Vec<(String, JsonValue)> = Vec::new();
-            for (index, value) in array.elements.iter().enumerate() {
+            for (index, value) in array.elements.entries() {
                 let key = index.to_string();
                 let args = build_hof_args(
                     &callable,
-                    value.clone(),
+                    value.as_ref().clone(),
                     Some(JsonValue::String(key.clone())),
-                    Some(container.clone()),
+                    Some(&container),
                 );
                 let predicate = callable.call_forced(ctx.clone(), args).await?;
                 if matches!(boolean(&predicate), JsonValue::Bool(true)) {
-                    result.push((key, value.clone()));
+                    result.push((key, value.into_owned()));
                 }
             }
             if result.is_empty() {
@@ -809,7 +812,7 @@ pub fn merge(value: &JsonValue) -> Result<JsonValue, JsonError> {
     // before invocation, so a bare object is merged with itself.
     let elements: Vec<JsonValue> = match value {
         JsonValue::Undefined => return Ok(JsonValue::Undefined),
-        JsonValue::Array(array) => array.elements.clone(),
+        JsonValue::Array(array) => array.elements.to_vec(),
         JsonValue::Object(_) => vec![value.clone()],
         _ => {
             return Err(JsonError::new(
@@ -846,7 +849,7 @@ pub fn reverse(value: &JsonValue) -> Result<JsonValue, JsonError> {
             }
             let mut elements = array.elements.clone();
             elements.reverse();
-            Ok(JsonValue::Array(JsonArray::new(
+            Ok(JsonValue::Array(JsonArray::from_elements(
                 elements,
                 array.is_sequence,
                 array.outer_wrapper,
@@ -1314,7 +1317,7 @@ mod tests {
         let result = block_on(filter(FunctionContext::empty(), array, predicate)).unwrap();
         if let JsonValue::Array(JsonArray { elements, .. }) = result {
             assert_eq!(
-                elements,
+                elements.into_vec(),
                 vec![JsonValue::Number(2.0), JsonValue::Number(3.0)]
             );
         } else {
@@ -1430,7 +1433,7 @@ mod tests {
         let reversed = reverse(&array).unwrap();
         if let JsonValue::Array(JsonArray { elements, .. }) = reversed {
             assert_eq!(
-                elements,
+                elements.into_vec(),
                 vec![
                     JsonValue::Number(3.0),
                     JsonValue::Number(2.0),
@@ -1454,9 +1457,9 @@ mod tests {
             false,
         ));
         let shuffled = shuffle(&array).unwrap();
-        if let JsonValue::Array(JsonArray { mut elements, .. }) = shuffled {
+        if let JsonValue::Array(JsonArray { elements, .. }) = shuffled {
             let mut actual_numbers: Vec<f64> = elements
-                .drain(..)
+                .into_iter()
                 .map(|value| match value {
                     JsonValue::Number(number) => number,
                     other => panic!("Expected shuffled number, got {:?}", other),
@@ -1483,7 +1486,7 @@ mod tests {
         let distinct_values = distinct(&array).unwrap();
         if let JsonValue::Array(JsonArray { elements, .. }) = distinct_values {
             assert_eq!(
-                elements,
+                elements.into_vec(),
                 vec![JsonValue::Number(1.0), JsonValue::Number(2.0)]
             );
         } else {

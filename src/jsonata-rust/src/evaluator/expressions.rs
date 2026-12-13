@@ -132,7 +132,7 @@ pub(super) fn eval_unary<'a>(
                 .get("expressions")
                 .and_then(Value::as_array)
                 .ok_or_else(|| Error::new("E2016", "Array unary missing expressions"))?;
-            let mut out = Vec::with_capacity(expressions.len());
+            let mut out = crate::types::ArrayElements::from(Vec::with_capacity(expressions.len()));
             for expr in expressions {
                 let value = eval(expr, input, focus, functions, bindings).await?;
                 if value.is_undefined() {
@@ -145,18 +145,14 @@ pub(super) fn eval_unary<'a>(
                 let is_array_literal = expr.get("type").and_then(Value::as_str) == Some("unary")
                     && expr.get("value").and_then(Value::as_str) == Some("[");
                 if is_array_literal {
-                    out.push(value);
+                    out.push(value)?;
                     continue;
                 }
                 match value {
                     JsonValue::Array(array) => {
-                        if out.is_empty() {
-                            out = array.elements;
-                            continue;
-                        }
-                        out.extend(array.elements);
+                        out.append(array.elements)?;
                     }
-                    other => out.push(other),
+                    other => out.push(other)?,
                 }
             }
             // Upstream only marks the array `cons` (preventing path-step flattening)
@@ -167,7 +163,7 @@ pub(super) fn eval_unary<'a>(
                 .get("consarray")
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
-            return Ok(JsonValue::Array(JsonArray::new(out, false, cons)));
+            return Ok(JsonValue::Array(JsonArray::from_elements(out, false, cons)));
         }
 
         if op == "{" {

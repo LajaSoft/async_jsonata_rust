@@ -83,7 +83,7 @@ pub(super) fn eval_path<'a>(
             } else {
                 match focus {
                     JsonValue::Array(array) if !array.is_sequence => JsonValue::Array(
-                        JsonArray::new(array.elements.clone(), true, array.outer_wrapper),
+                        JsonArray::from_elements(array.elements.clone(), true, array.outer_wrapper),
                     ),
                     JsonValue::Array(_) => focus.clone(),
                     other => JsonValue::Array(JsonArray::new(vec![other.clone()], true, false)),
@@ -257,6 +257,11 @@ fn eval_borrowed_name_path<'a>(
                         .unwrap()
                         .as_f64()
                         .unwrap();
+                    // Computed slots have no stable reference for this borrowed fast path.
+                    if matches!(&result, core::LookupResult::Value(JsonValue::Array(a)) if !a.elements.is_materialized())
+                    {
+                        return None;
+                    }
                     let len = result.len() as i64;
                     let mut index = raw.floor() as i64;
                     if index < 0 {
@@ -452,7 +457,7 @@ fn eval_tuple_step<'a>(
             // Upstream `evaluateTupleStep` iterates any array result (Array.isArray),
             // not just sequences, producing one output tuple per element.
             let produced = match res {
-                JsonValue::Array(array) => array.elements,
+                JsonValue::Array(array) => array.elements.into_vec(),
                 other => vec![other],
             };
 
@@ -577,6 +582,22 @@ fn apply_tuple_stage<'a>(
     })
 }
 
+/// Absolute variables see the whole focus once. Other steps skip absent slots.
+fn path_items(
+    value: &JsonValue,
+    absolute: bool,
+) -> impl Iterator<Item = (usize, Cow<'_, JsonValue>)> {
+    let array = match value {
+        JsonValue::Array(a) if !absolute => Some(a),
+        _ => None,
+    };
+    let single = (absolute || (!value.is_undefined() && array.is_none()))
+        .then_some((0, Cow::Borrowed(value)));
+    single
+        .into_iter()
+        .chain(array.into_iter().flat_map(|a| a.elements.entries()))
+}
+
 fn eval_path_step<'a>(
     step: &'a Value,
     starts_from_variable: bool,
@@ -607,15 +628,9 @@ fn eval_path_step<'a>(
         // to each individual result, then flatten the per-item results into one
         // sequence (cons arrays / non-sequence arrays are NOT flattened).
         let mut results: Vec<JsonValue> = Vec::new();
-        let items = if starts_from_variable {
-            // An absolute path evaluates its leading variable once against the
-            // original focus, without cloning it into a singleton sequence.
-            std::slice::from_ref(current)
-        } else {
-            sequence_items(current)
-        };
-        for item in items {
-            let mut res = eval_step_expr(step, step_type, input, item, functions, bindings).await?;
+        for (_, item) in path_items(current, starts_from_variable) {
+            let mut res =
+                eval_step_expr(step, step_type, input, &item, functions, bindings).await?;
             if let Some(stages) = stages {
                 for stage in stages {
                     res = apply_stage(stage, input, &res, functions, bindings).await?;
@@ -749,8 +764,10 @@ fn evaluate_filter<'a>(
     bindings: &'a Bindings,
 ) -> BoxFuture<'a, Result<JsonValue, Error>> {
     Box::pin(async move {
-        let items = sequence_items(current);
-        let len = items.len() as i64;
+        let len = match current {
+            JsonValue::Array(a) => a.elements.len(),
+            _ => sequence_items(current).len(),
+        } as i64;
 
         // Fast path: literal numeric predicate selects a single positional index.
         if expr.get("type").and_then(Value::as_str) == Some("number") {
@@ -765,7 +782,14 @@ fn evaluate_filter<'a>(
                 // Upstream `evaluateFilter`: if the selected item is itself an array,
                 // it becomes the whole result (returned as-is); otherwise it is
                 // pushed into a result sequence.
-                let item = items[index as usize].clone();
+                let item = match current {
+                    JsonValue::Array(a) => a
+                        .elements
+                        .slot(index as usize)
+                        .map(Cow::into_owned)
+                        .unwrap_or(JsonValue::Undefined),
+                    other => other.clone(),
+                };
                 return Ok(match item {
                     JsonValue::Array(_) => item,
                     other => JsonValue::Array(JsonArray::new(vec![other], true, false)),
@@ -774,8 +798,8 @@ fn evaluate_filter<'a>(
         }
 
         let mut kept: Vec<JsonValue> = Vec::new();
-        for (index, item) in items.iter().enumerate() {
-            let res = eval(expr, input, item, functions, bindings).await?;
+        for (index, item) in path_items(current, false) {
+            let res = eval(expr, input, &item, functions, bindings).await?;
             let numbers = numeric_indices(&res);
             if let Some(numbers) = numbers {
                 for raw in numbers {
@@ -784,11 +808,11 @@ fn evaluate_filter<'a>(
                         ii += len;
                     }
                     if ii == index as i64 {
-                        kept.push(item.clone());
+                        kept.push(item.as_ref().clone());
                     }
                 }
             } else if is_truthy(&res) {
-                kept.push(item.clone());
+                kept.push(item.as_ref().clone());
             }
         }
         // Upstream `evaluateFilter` always returns a sequence; the singleton-collapse
@@ -981,7 +1005,7 @@ pub(super) fn eval_group_expression<'a>(
             let value_expr = &pair_values[1];
 
             let (context, env) = if reduce {
-                let (reduced_value, reduced_bindings) = reduce_tuple_stream(&group_entry.tuples);
+                let (reduced_value, reduced_bindings) = reduce_tuple_stream(&group_entry.tuples)?;
                 let mut env = bindings.clone();
                 for (k, v) in reduced_bindings {
                     env.insert(k, v);
@@ -1009,7 +1033,7 @@ pub(super) fn eval_group_expression<'a>(
 /// Reduces a group of tuples into a single `@` context value plus a merged set
 /// of ancestor bindings (mirrors upstream `reduceTupleStream`). When several
 /// tuples share a binding label the values are appended.
-fn reduce_tuple_stream(tuples: &[Tuple]) -> (JsonValue, HashMap<String, JsonValue>) {
+fn reduce_tuple_stream(tuples: &[Tuple]) -> Result<(JsonValue, HashMap<String, JsonValue>), Error> {
     let mut value = JsonValue::Undefined;
     let mut merged: HashMap<String, JsonValue> = HashMap::new();
     for (i, tuple) in tuples.iter().enumerate() {
@@ -1017,17 +1041,17 @@ fn reduce_tuple_stream(tuples: &[Tuple]) -> (JsonValue, HashMap<String, JsonValu
             value = tuple.value.clone();
             merged = tuple.bindings.clone();
         } else {
-            value = core::append(&value, &tuple.value);
+            value = core::try_append(&value, &tuple.value)?;
             for (k, v) in &tuple.bindings {
                 let combined = match merged.get(k) {
-                    Some(existing) => core::append(existing, v),
+                    Some(existing) => core::try_append(existing, v)?,
                     None => v.clone(),
                 };
                 merged.insert(k.clone(), combined);
             }
         }
     }
-    (value, merged)
+    Ok((value, merged))
 }
 
 fn numeric_index(value: Option<&Value>) -> Option<i64> {
@@ -1048,7 +1072,7 @@ fn apply_index(current: &JsonValue, index: &Value) -> JsonValue {
     };
 
     let items: Vec<JsonValue> = match current {
-        JsonValue::Array(array) if !array.is_sequence => array.elements.clone(),
+        JsonValue::Array(array) if !array.is_sequence => array.elements.to_vec(),
         _ => to_sequence(current),
     };
     if items.is_empty() {

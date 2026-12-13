@@ -86,74 +86,6 @@ pub fn count<T>(args: Option<&[T]>) -> usize {
     }
 }
 
-/// Collects the numeric elements of a JSONata `$max`/`$min` argument.
-///
-/// A single number is treated as a singleton array. Every element must be a
-/// number; otherwise a `T0412` error is raised. An empty array (or `undefined`)
-/// yields `Ok(None)`, which the caller maps to `undefined`.
-fn collect_numbers(value: &JsonValue) -> Result<Option<Vec<f64>>, JsonError> {
-    match value {
-        // The `undefined` literal is surfaced to builtins as `Null` by the
-        // evaluator; both mean "no value" for $max/$min and yield undefined.
-        JsonValue::Undefined | JsonValue::Null => Ok(None),
-        JsonValue::Number(num) => Ok(Some(vec![*num])),
-        JsonValue::Array(array) => {
-            if array.elements.is_empty() {
-                return Ok(None);
-            }
-            let mut numbers = Vec::with_capacity(array.elements.len());
-            for element in &array.elements {
-                match element {
-                    JsonValue::Number(num) => numbers.push(*num),
-                    _ => {
-                        return Err(JsonError::new(
-                            "T0412",
-                            "Argument of function must be an array of numbers",
-                        ));
-                    }
-                }
-            }
-            Ok(Some(numbers))
-        }
-        // The literal `undefined` is represented by the parser as the marker
-        // object `{"__jsonata_undefined__": true}`; treat it as no value.
-        JsonValue::Object(JsonObject(entries))
-            if entries.len() == 1 && entries[0].0 == "__jsonata_undefined__" =>
-        {
-            Ok(None)
-        }
-        _ => Err(JsonError::new(
-            "T0412",
-            "Argument of function must be an array of numbers",
-        )),
-    }
-}
-
-pub fn max(value: &JsonValue) -> Result<JsonValue, JsonError> {
-    match collect_numbers(value)? {
-        None => Ok(JsonValue::Undefined),
-        Some(numbers) => match numbers.into_iter().reduce(f64::max) {
-            Some(result) => Ok(JsonValue::Number(result)),
-            None => Ok(JsonValue::Undefined),
-        },
-    }
-}
-
-pub fn min(value: &JsonValue) -> Result<JsonValue, JsonError> {
-    match collect_numbers(value)? {
-        None => Ok(JsonValue::Undefined),
-        Some(numbers) => match numbers.into_iter().reduce(f64::min) {
-            Some(result) => Ok(JsonValue::Number(result)),
-            None => Ok(JsonValue::Undefined),
-        },
-    }
-}
-
-/// Collects the numeric elements of a `$sum`/`$average` argument.
-///
-/// `undefined` yields `Ok(None)` (caller maps to undefined). A single number is
-/// treated as a singleton. Every element of an array must be a number; otherwise
-/// `T0412` is raised. An empty array yields `Ok(None)`.
 /// Returns true if the value is the parser's `undefined` literal marker object
 /// `{"__jsonata_undefined__": true}`, which the evaluator surfaces for the
 /// `undefined` keyword.
@@ -165,62 +97,95 @@ fn is_undefined_marker(value: &JsonValue) -> bool {
     )
 }
 
-fn collect_numeric_sequence(value: &JsonValue) -> Result<Option<Vec<f64>>, JsonError> {
-    if is_undefined_marker(value) {
-        return Ok(None);
-    }
-    match value {
-        JsonValue::Undefined | JsonValue::Null => Ok(None),
-        JsonValue::Number(num) => Ok(Some(vec![*num])),
-        JsonValue::Array(array) => {
-            if array.elements.is_empty() {
-                return Ok(None);
-            }
-            let mut numbers = Vec::with_capacity(array.elements.len());
-            for element in &array.elements {
-                match element {
-                    JsonValue::Number(num) => numbers.push(*num),
-                    _ => {
-                        return Err(JsonError::new(
-                            "T0412",
-                            "Argument of function must be an array of numbers",
-                        ));
-                    }
-                }
-            }
-            Ok(Some(numbers))
-        }
-        // A non-array, non-numeric scalar (e.g. an object substituted as the
-        // implicit context for `$sum()`) does not match the `<a<n>>` parameter
-        // type, so it is a signature mismatch (T0410) rather than a bad array
-        // element (T0412).
-        _ => Err(JsonError::new(
-            "T0410",
-            "Argument of function does not match function signature",
-        )),
-    }
+#[derive(Clone, Copy)]
+enum Aggregate {
+    Min,
+    Max,
+    Sum,
+    Average,
 }
 
-pub fn sum_value(value: &JsonValue) -> Result<JsonValue, JsonError> {
-    match collect_numeric_sequence(value)? {
-        None => Ok(JsonValue::Undefined),
-        Some(numbers) => {
-            let total: f64 = numbers.iter().copied().sum();
-            Ok(JsonValue::Number(normalize_js_number(total)))
+fn aggregate(value: &JsonValue, op: Aggregate) -> Result<JsonValue, JsonError> {
+    let invalid = || JsonError::new("T0412", "Argument of function must be an array of numbers");
+    let mut count = 0usize;
+    let mut total = match op {
+        Aggregate::Min => f64::INFINITY,
+        Aggregate::Max => f64::NEG_INFINITY,
+        _ => 0.0,
+    };
+    match value {
+        JsonValue::Undefined | JsonValue::Null => return Ok(JsonValue::Undefined),
+        _ if is_undefined_marker(value) => return Ok(JsonValue::Undefined),
+        JsonValue::Number(n) => {
+            total = *n;
+            count = 1;
+        }
+        JsonValue::Array(array) => {
+            if let Some((min, max)) = array.elements.range_bounds() {
+                match op {
+                    Aggregate::Min => return Ok(JsonValue::Number(min)),
+                    Aggregate::Max => return Ok(JsonValue::Number(max)),
+                    // This bound keeps every partial integer sum exactly representable
+                    // in f64. Otherwise preserve the original addition order.
+                    Aggregate::Sum | Aggregate::Average
+                        if min.abs().max(max.abs()) * (array.elements.len() as f64)
+                            < (1u64 << 53) as f64 =>
+                    {
+                        let midpoint = (min + max) / 2.0;
+                        let result = match op {
+                            Aggregate::Sum => midpoint * array.elements.len() as f64,
+                            _ => midpoint,
+                        };
+                        return Ok(JsonValue::Number(normalize_js_number(result)));
+                    }
+                    _ => {}
+                }
+            }
+            array.elements.try_for_each_present(|item| {
+                let JsonValue::Number(n) = item else {
+                    return Err(invalid());
+                };
+                total = match op {
+                    Aggregate::Min => total.min(*n),
+                    Aggregate::Max => total.max(*n),
+                    _ => total + n,
+                };
+                count += 1;
+                Ok(())
+            })?;
+        }
+        _ if matches!(op, Aggregate::Min | Aggregate::Max) => return Err(invalid()),
+        _ => {
+            return Err(JsonError::new(
+                "T0410",
+                "Argument of function does not match function signature",
+            ))
         }
     }
+    if count == 0 {
+        return Ok(JsonValue::Undefined);
+    }
+    Ok(JsonValue::Number(match op {
+        Aggregate::Sum => normalize_js_number(total),
+        Aggregate::Average => normalize_js_number(total / count as f64),
+        _ => total,
+    }))
+}
+
+pub fn max(value: &JsonValue) -> Result<JsonValue, JsonError> {
+    aggregate(value, Aggregate::Max)
+}
+
+pub fn min(value: &JsonValue) -> Result<JsonValue, JsonError> {
+    aggregate(value, Aggregate::Min)
 }
 
 pub fn average(value: &JsonValue) -> Result<JsonValue, JsonError> {
-    match collect_numeric_sequence(value)? {
-        None => Ok(JsonValue::Undefined),
-        Some(numbers) => {
-            let total: f64 = numbers.iter().copied().sum();
-            Ok(JsonValue::Number(normalize_js_number(
-                total / numbers.len() as f64,
-            )))
-        }
-    }
+    aggregate(value, Aggregate::Average)
+}
+
+pub fn sum_value(value: &JsonValue) -> Result<JsonValue, JsonError> {
+    aggregate(value, Aggregate::Sum)
 }
 
 fn adjust_negative_zero(value: f64) -> f64 {

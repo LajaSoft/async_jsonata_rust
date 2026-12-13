@@ -54,9 +54,9 @@ impl FrameScope {
                     .clone();
             }
             JsonValue::Array(array) => {
-                for item in &mut array.elements {
-                    self.wrap(item, functions);
-                }
+                array
+                    .elements
+                    .visit_stored_mut(|item| self.wrap(item, functions));
             }
             JsonValue::Object(object) => {
                 for (_, item) in &mut object.0 {

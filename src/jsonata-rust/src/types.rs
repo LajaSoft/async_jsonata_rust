@@ -36,13 +36,20 @@ pub struct JsonataObject(pub Vec<(String, JsonataValue)>);
 // Оставляем старые типы для совместимости пока не переделаем всё
 #[derive(Clone, Debug, PartialEq)]
 pub struct JsonArray {
-    pub elements: Vec<JsonValue>,
+    pub elements: ArrayElements,
     pub is_sequence: bool,
     pub outer_wrapper: bool,
 }
 
+mod elements;
+pub use elements::ArrayElements;
+
 impl JsonArray {
     pub fn new(elements: Vec<JsonValue>, is_sequence: bool, outer_wrapper: bool) -> Self {
+        Self::from_elements(elements.into(), is_sequence, outer_wrapper)
+    }
+
+    pub fn from_elements(elements: ArrayElements, is_sequence: bool, outer_wrapper: bool) -> Self {
         Self {
             elements,
             is_sequence,
@@ -51,11 +58,7 @@ impl JsonArray {
     }
 
     pub fn empty_sequence() -> Self {
-        Self {
-            elements: Vec::new(),
-            is_sequence: true,
-            outer_wrapper: false,
-        }
+        Self::new(Vec::new(), true, false)
     }
 }
 
@@ -179,7 +182,7 @@ impl JsonValue {
     /// Returns `None` for values that have no JSON representation, namely
     /// [`JsonValue::Undefined`] and [`JsonValue::Function`]. Following JSONata
     /// sequence semantics, `undefined` array elements and object values are
-    /// dropped. Whole-number floats serialize as JSON integers so they compare
+    /// dropped. Sparse holes serialize as null to preserve positions. Whole-number floats serialize as JSON integers so they compare
     /// equal to integer literals in the official test suite.
     pub fn to_serde_json(&self) -> Option<Value> {
         match self {
@@ -189,10 +192,11 @@ impl JsonValue {
             JsonValue::Number(num) => Some(Value::Number(number_to_json(*num)?)),
             JsonValue::String(text) => Some(Value::String(text.clone())),
             JsonValue::Array(array) => {
-                let items = array
-                    .elements
-                    .iter()
-                    .filter_map(JsonValue::to_serde_json)
+                let items = (0..array.elements.len())
+                    .filter_map(|i| match array.elements.slot(i) {
+                        Some(item) => item.to_serde_json(),
+                        None => Some(Value::Null),
+                    })
                     .collect();
                 Some(Value::Array(items))
             }

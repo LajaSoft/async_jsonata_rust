@@ -97,6 +97,41 @@ Runnable examples:
 - `examples/error_handling.rs`
 - `examples/registry_usage.rs`
 
+## Virtual arrays (unreleased)
+
+Dense arrays share their backing storage until mutation.
+JSONata ranges such as `[1..10000000]` store their bounds. The existing limit of
+10 million values per range still applies. Literal indices, `$count`, `$reverse`,
+and `$append` can operate on ranges without allocating every value. Numeric
+aggregates stream present entries. Unedited ranges use their endpoints for
+min/max and the arithmetic progression formula for sum/average when the running
+integer sums are exactly representable.
+
+Rust callers can supply sparse arrays and repeated values directly:
+
+```rust
+use async_jsonata_rust::{ArrayElements, JsonArray, JsonValue};
+
+let mut slots = ArrayElements::sparse(10_000_000);
+assert!(slots.set_slot(42, Some(JsonValue::Number(7.0))));
+assert!(slots.slot(0).is_none());
+assert_eq!(slots.entries().count(), 1);
+let input = JsonValue::Array(JsonArray::from_elements(slots, false, false));
+```
+
+- `set_slot(i, None)` leaves a hole. `Some(JsonValue::Undefined)` and
+  `Some(JsonValue::Null)` are present values. Length includes holes.
+- `entries()`, predicates, numeric aggregates, `$map`, `$filter`, and `$reduce`
+  skip holes and keep the original indices. `values()` projects holes to undefined.
+  `to_serde_json()` emits null for holes and keeps the existing omission of
+  explicit undefined values. JSON cannot round-trip holes.
+- `ArrayElements::repeat(value, len)` stores one value. `slice(start..end)`
+  preserves virtual segments and copies included dense data and edits.
+- **Migration:** `JsonArray::new(vec, ...)` is unchanged. For struct literals use
+  `elements: vec.into()`. Use `slot(i)` for lazy reads. Slice access, including
+  `elements[i]`, `.iter()`, and operations requiring contiguous input, can
+  materialize the entire array. Use `into_vec()` for an owned dense vector.
+
 ## Docs and links
 - Published on crates.io: <https://crates.io/crates/async_jsonata_rust>
   (API docs on <https://docs.rs/async_jsonata_rust>).
