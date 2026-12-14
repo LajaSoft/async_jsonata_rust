@@ -4,10 +4,21 @@ Async-first JSONata library for Rust: parser, runtime primitives, async custom f
 
 ```toml
 [dependencies]
-async_jsonata_rust = "0.5"
+async_jsonata_rust = "0.6"
 ```
 
-## What's new in 0.5
+## What's new in 0.6
+
+Ranges, repeated values and sparse arrays can stay virtual during indexing
+and aggregation. Supported map and filter pipelines stream results directly
+into aggregates. The evaluator also reuses compiled numeric predicates and
+parses English number words in a single pass.
+
+**Upgrading from 0.5** — `JsonArray.elements` now uses `ArrayElements`.
+Dense constructors still accept vectors. Use `into_vec()` when you need an
+owned dense vector. The minimum Rust version remains 1.88.
+
+## Changes in 0.5
 
 Parse once and reuse the same `Expression` across inputs. The executable AST
 stores compiled regex literals, lambda signatures and prepared date/time formats.

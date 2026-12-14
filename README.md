@@ -15,7 +15,18 @@ on crates.io as [`async_jsonata_rust`](https://crates.io/crates/async_jsonata_ru
   cooperatively — it runs under tokio/async-std or any executor. A synchronous
   `evaluate` facade is also provided.
 
-## What's new in 0.5
+## What's new in 0.6
+
+Ranges, repeated values and sparse arrays can stay virtual during indexing
+and aggregation. Supported map and filter pipelines stream results directly
+into aggregates. The evaluator also reuses compiled numeric predicates and
+parses English number words in a single pass.
+
+**Upgrading from 0.5** — `JsonArray.elements` now uses `ArrayElements`.
+Dense constructors still accept vectors. Use `into_vec()` when you need an
+owned dense vector. The minimum Rust version remains 1.88.
+
+## Changes in 0.5
 
 Parse once and reuse the same `Expression` across inputs. The executable AST
 stores compiled regex literals, lambda signatures and prepared date/time formats.
@@ -29,7 +40,7 @@ directly, use `JsonError::new(code, message)` or supply the new `position` and
 
 ```toml
 [dependencies]
-async_jsonata_rust = "0.5"
+async_jsonata_rust = "0.6"
 ```
 
 ```rust
